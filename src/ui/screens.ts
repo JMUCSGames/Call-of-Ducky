@@ -1,0 +1,63 @@
+import { MAX_PLAYERS, PLAYER_COLORS, type Slot } from '../input/slots';
+import type { InputSource } from '../input/sources';
+
+/** A full-screen DOM overlay (lobby, pause). */
+class Screen {
+  readonly el: HTMLDivElement;
+
+  constructor(className: string) {
+    this.el = document.createElement('div');
+    this.el.className = `screen ${className}`;
+    this.el.style.display = 'none';
+    document.getElementById('app')!.append(this.el);
+  }
+
+  show(v: boolean): void {
+    this.el.style.display = v ? 'flex' : 'none';
+  }
+}
+
+/** Join screen: four slots, "press A to join" (PLAN.md §9). */
+export class LobbyScreen extends Screen {
+  constructor() {
+    super('lobby');
+  }
+
+  render(
+    slots: (Slot | null)[],
+    describe: (s: InputSource) => string,
+    leaveHint: (s: Slot) => string,
+    canStart: boolean,
+    startHint: string,
+  ): void {
+    const cards = slots
+      .slice(0, MAX_PLAYERS)
+      .map((slot, i) => {
+        const color = PLAYER_COLORS[i]!;
+        if (!slot) {
+          return `<div class="slot empty" style="--c:${color}"><div class="p">P${i + 1}</div><div class="msg">Press <b>A</b> or <b>Start</b><br>(<b>Enter</b> for keyboard)</div></div>`;
+        }
+        return `<div class="slot" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div><div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
+      })
+      .join('');
+    this.el.innerHTML = `
+      <h1>FIRETEAM</h1>
+      <div class="slots">${cards}</div>
+      <div class="footer">${canStart ? `Press <b>${esc(startHint)}</b> to start` : 'Waiting for players…'}</div>
+      <div class="sub">Controller not showing up? Press any button on it. Open <code>?debug=pads</code> to inspect controllers.</div>`;
+  }
+}
+
+export class PauseScreen extends Screen {
+  constructor() {
+    super('pause');
+  }
+
+  render(title: string, lines: string[]): void {
+    this.el.innerHTML = `<h1>${esc(title)}</h1>${lines.map((l) => `<p>${l}</p>`).join('')}`;
+  }
+}
+
+function esc(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}

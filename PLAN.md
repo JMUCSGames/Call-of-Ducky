@@ -374,8 +374,48 @@ physical listener is a compromise:
 | **M4: Mission framework + first 2 missions** (≈3 wk) | Scripting system (role-based), glTF extras pipeline, objectives/roles + 3–4P role scaling, difficulty tiers incl. Hardmode FF, results screen; Proving Ground + Two Doors | Both missions playable start→finish with stars at 2P **and** 4P |
 | **M5: Mission expansion** (≈4–6 wk) | Eye in the Sky, Twin Locks, Long Shot, Uplink | Each mission playtested at 2P and 4P; coordination mechanic confirmed to be required; no idle extra roles |
 | **M6: Polish & performance** (≈3 wk) | Art pass, audio, TV-ready menus/settings, safe area, dynamic resolution tuning, Firefox/Safari pass | Perf targets met on the reference laptop → TV; no blocking issues on target browsers |
-| **M7: Online co-op** (post-v1) | Signaling server + lobby, WebRTC host-authoritative sync, prediction/interpolation, mixed local+remote slots (e.g. 2 couch + 2 remote) | A mission completes with 2 machines, 2 local players each |
+| **M7: Online co-op** (post-v1) | Signaling server + lobby, WebRTC host-authoritative sync, prediction/interpolation, mixed local+remote slots (e.g. 2 couch + 2 remote); server image on GHCR via Releases + host auto-update (§10.1) | A mission completes with 2 machines, 2 local players each |
 | **Stretch** | Wire Job, Quiet Hours, Hard Exit; Switch Pro gyro via WebHID; WebGPU renderer (Chrome's WebGPU runs directly on Metal, with much cheaper draw calls; the strongest perf upgrade for 4P on a Mac) | — |
+
+### 10.1 Deployment
+
+**Frontend → GitHub Pages (from M1 onward)**
+- A GitHub Actions workflow (`.github/workflows/pages.yml`) runs on every push
+  to `main`: `npm ci`, `npm test`, `npm run build`, then publishes `dist/` with
+  `actions/upload-pages-artifact` + `actions/deploy-pages`. Pages source is set
+  to "GitHub Actions" in the repo settings.
+- Vite's `base: './'` already makes the build work under
+  `https://<owner>.github.io/<repo>/` with no per-repo config. Rapier's WASM is
+  bundled inline (the `-compat` package), so nothing extra needs serving.
+- Pages is served over HTTPS, which matters: browsers only expose the Gamepad
+  API (and WebHID, later) in a **secure context**. `localhost` counts, but a
+  plain `http://192.168.x.x` LAN address does not. To play on the TV, open
+  the Pages URL (or `localhost` on the MacBook itself), not the dev server's LAN
+  address.
+- PR checks: the same workflow runs typecheck + tests + build on pull requests,
+  without deploying.
+
+**Backend → GHCR images on GitHub Releases (M7, online co-op)**
+- The backend (signaling/lobby server, later anything else online play needs)
+  lives in `server/` in the same repo, with its own `Dockerfile`.
+- When a GitHub Release is published (tag `vX.Y.Z`), a workflow
+  (`.github/workflows/release-server.yml`) builds the image and pushes it to
+  **GHCR**: `ghcr.io/<owner>/<repo>-server:vX.Y.Z` plus `:latest`. It's
+  multi-arch (`linux/amd64`, `linux/arm64`) via `docker/build-push-action`. The
+  release notes record the image digest.
+- **The server host pulls; CI never pushes to it.** A small updater on the host
+  checks the GitHub Releases API every few minutes. When it sees a newer
+  release, it `docker pull`s the image by digest, runs a health check, swaps
+  containers, and keeps the previous image for a one-command rollback. The host
+  needs no inbound access from CI and only a read-only token for
+  GHCR/Releases (or none if the package is public).
+- Updater options: a systemd timer + ~50-line script (recommended: simple and
+  pins to *releases*, not just tags), or an off-the-shelf poller like
+  Watchtower set to watch only this container.
+- The frontend reads the backend URL from build-time config
+  (`VITE_SIGNAL_URL`), so Pages builds point at the production server.
+  Client/server protocol versions are checked at connect, so a newer Pages
+  build and an older server fail clearly instead of strangely.
 
 ---
 
@@ -422,6 +462,8 @@ physical listener is a compromise:
 | 4 | Online co-op | **Yes, later. Mixed local split-screen + remote players** | §2.1, M7 |
 | 5 | Target hardware | **14" MacBook Pro (2024, base M4) → 1080p TV**; macOS Chrome primary | §0, §3 perf + TV safe area, §4, §7, §11 |
 | 6 | Frame-rate floor | **2P: 60 fps. 3–4P: 60 target, 30 fps floor** | §3, M1 |
+| 7 | Deployment | **Frontend: GitHub Pages via Actions. Backend: GHCR images built on GitHub Releases; the host polls and pulls** | §10.1, M7 |
 
 ### Still open
-- Nothing blocking. Next step: M0 skeleton.
+- Nothing blocking. M0 is done; M1 is in progress.
+- Backend host: where will it run (home server, a VPS)? Not needed until M7.

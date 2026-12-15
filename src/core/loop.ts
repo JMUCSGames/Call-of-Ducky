@@ -45,6 +45,8 @@ export class FixedStepAccumulator {
 }
 
 export interface LoopCallbacks {
+  /** Once per rendered frame, before any sim steps: poll input, run menus. */
+  beforeFrame?(frameSeconds: number): void;
   /** Advance the simulation by exactly one fixed step. `tick` is the sim tick about to be produced. */
   step(dt: number, tick: number): void;
   /** Draw a frame. `alpha` interpolates between the last two sim states. */
@@ -108,6 +110,7 @@ export class GameLoop {
     this.lastTime = nowMs;
     this.lastRenderTime = nowMs;
 
+    this.cb.beforeFrame?.(frameSeconds);
     const { steps, alpha } = this.acc.advance(frameSeconds);
     for (let i = 0; i < steps; i++) {
       this.cb.step(SIM_DT, this._tick + 1);
