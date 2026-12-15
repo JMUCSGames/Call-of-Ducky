@@ -5,7 +5,7 @@ import { Act, type PlayerCommand } from '../src/input/command';
 import { RAPIER, initPhysics } from '../src/world/physics';
 
 const DT = 1 / 60;
-const idle: PlayerCommand = { moveX: 0, moveY: 0, yawDelta: 0, pitchDelta: 0, actions: 0 };
+const idle: PlayerCommand = { moveX: 0, moveY: 0, yawDelta: 0, pitchDelta: 0, actions: 0, adsLook: 1, aimAssist: 0 };
 
 function flatWorld(): Sim {
   const sim = new Sim();
@@ -82,7 +82,7 @@ describe('PlayerMotor', () => {
       const sim = flatWorld();
       const p = sim.addPlayer(0, { x: 0, y: 1, z: 0 });
       for (let i = 0; i < 240; i++) {
-        const cmd: PlayerCommand = { moveX: Math.sin(i / 20), moveY: 1, yawDelta: 0.01, pitchDelta: 0, actions: i % 70 === 0 ? Act.Jump : 0 };
+        const cmd: PlayerCommand = { moveX: Math.sin(i / 20), moveY: 1, yawDelta: 0.01, pitchDelta: 0, actions: i % 70 === 0 ? Act.Jump : 0, adsLook: 1, aimAssist: 0 };
         sim.step(DT, new Map([[0, cmd]]));
       }
       return p.motor.state.pos;

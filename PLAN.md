@@ -8,7 +8,7 @@
 - **Not a clone:** the name, characters, missions, maps, UI, art and audio are
   all our own. Shared genre mechanics are fine (ADS, regenerating health, revives,
   overwatch roles, star ratings per mission). Recreating MW2's specific missions,
-  levels, branding or assets is out. Working title: **"Fireteam"** (placeholder).
+  levels, branding or assets is out. Title: **"Call of Ducky"**.
 - **Main goal:** local split-screen for **2–4 players in v1**, controllers first.
   Missions are designed around 2 core roles and scale up to 3–4 players.
 - **Later:** online co-op that mixes local and remote players. For example, two
@@ -465,5 +465,5 @@ physical listener is a compromise:
 | 7 | Deployment | **Frontend: GitHub Pages via Actions. Backend: GHCR images built on GitHub Releases; the host polls and pulls** | §10.1, M7 |
 
 ### Still open
-- Nothing blocking. M0 is done; M1 is in progress.
+- Nothing blocking. M0 and M1 are done; M2 (shooting) is in progress. M1 perf check on the reference MacBook Pro (M4) → 1080p TV: **4P holds 60 fps** with the current 3–4P preset (shadows on, render scale 0.85).
 - Backend host: where will it run (home server, a VPS)? Not needed until M7.

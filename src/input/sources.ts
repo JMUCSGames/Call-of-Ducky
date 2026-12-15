@@ -3,7 +3,7 @@ import { Btn } from './buttons';
 import { Act, EMPTY_COMMAND, type PlayerCommand } from './command';
 import { applyRadialDeadzone } from './deadzone';
 import type { PadState } from './gamepadManager';
-import type { InputSettings } from './settings';
+import { aimAssistStrength, type InputSettings } from './settings';
 
 const DEG = Math.PI / 180;
 
@@ -69,6 +69,8 @@ export class PadSource implements InputSource {
       yawDelta: -look.x * s.lookSpeedX * DEG * dt,
       pitchDelta: -look.y * s.lookSpeedY * DEG * dt * (s.invertY ? -1 : 1),
       actions,
+      adsLook: s.adsLook,
+      aimAssist: aimAssistStrength(s),
     };
   }
 
@@ -142,13 +144,16 @@ export class KeyboardMouseSource implements InputSource {
     if (this.mouseButtons & 4) actions |= Act.Ads;
     if (k('KeyR')) actions |= Act.Reload;
     if (k('KeyQ')) actions |= Act.Ping;
+    if (k('Digit1') || k('KeyE')) actions |= Act.Swap;
+    if (k('KeyV')) actions |= Act.Melee;
+    if (k('KeyG')) actions |= Act.Lethal;
 
     // Mouse movement is consumed by the first tick that reads it.
     const yawDelta = -this.mouseDX * s.mouseSensitivity;
     const pitchDelta = -this.mouseDY * s.mouseSensitivity * (s.invertY ? -1 : 1);
     this.mouseDX = this.mouseDY = 0;
 
-    return { moveX, moveY, yawDelta, pitchDelta, actions };
+    return { moveX, moveY, yawDelta, pitchDelta, actions, adsLook: s.adsLook, aimAssist: 0 };
   }
 
   pausePressed(): boolean {
@@ -190,7 +195,7 @@ export class BotSource implements InputSource {
       this.ticksLeft = this.rng.int(60, 180);
     }
     const actions = this.rng.next() < 0.005 ? Act.Jump : 0;
-    return { moveX: 0, moveY: 0.6, yawDelta: this.turn * 60 * DEG * dt, pitchDelta: 0, actions };
+    return { moveX: 0, moveY: 0.6, yawDelta: this.turn * 60 * DEG * dt, pitchDelta: 0, actions, adsLook: 1, aimAssist: 0 };
   }
 
   pausePressed(): boolean {

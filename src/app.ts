@@ -1,13 +1,18 @@
 import * as THREE from 'three';
+import { Sfx } from './audio/sfx';
+import { WEAPONS } from './content/weapons';
 import { GameLoop } from './core/loop';
 import { DebugOverlay } from './debug/overlay';
+import type { SimEvent } from './game/events';
 import { GameView } from './game/view';
 import { Sim } from './game/sim';
 import { Btn } from './input/buttons';
 import { EMPTY_COMMAND, type PlayerCommand } from './input/command';
 import { GamepadManager } from './input/gamepadManager';
 import { glyph } from './input/glyphs';
+import { aimAssistName } from './input/settings';
 import { PlayerSlots, type Slot } from './input/slots';
+import { ASSIST_LEVELS } from './game/aimAssist';
 import { BotSource, KeyboardMouseSource, PadSource, type InputSource } from './input/sources';
 import type { Renderer } from './render/renderer';
 import { Hud } from './ui/hud';
@@ -16,6 +21,8 @@ import { buildGreybox, type Greybox } from './world/greybox';
 
 type State = 'lobby' | 'playing' | 'paused';
 
+const FIRE_MODE_LABEL = { auto: 'AUTO', semi: 'SEMI', pump: 'PUMP', bolt: 'BOLT' } as const;
+
 /**
  * Top-level flow: lobby (join) → playing ⇄ paused → back to lobby.
  * Owns input polling and decides which sim/view work runs each frame.
@@ -23,7 +30,10 @@ type State = 'lobby' | 'playing' | 'paused';
 export class App {
   private state: State = 'lobby';
   private readonly scene = new THREE.Scene();
-  private readonly sim = new Sim();
+  private readonly sim = Sim.withRange();
+  private readonly sfx = new Sfx();
+  /** Sim events from this frame's ticks, handled once at render time. */
+  private readonly frameEvents: SimEvent[] = [];
   private readonly level: Greybox;
   private readonly view: GameView;
   private readonly pads = new GamepadManager();
@@ -52,6 +62,9 @@ export class App {
       render: (alpha, frameSeconds) => this.render(alpha, frameSeconds),
     });
     this.debug = new DebugOverlay(renderer, this.loop);
+    // Audio needs a user gesture. Keys and clicks always count; pad presses are
+    // tried too (beforeFrame) since some browsers accept them.
+    for (const type of ['keydown', 'pointerdown'] as const) window.addEventListener(type, () => this.sfx.resume());
     this.addDebugControls();
 
     // ?bots=N fills slots with wandering placeholder players (for 3–4P perf testing).
@@ -82,6 +95,7 @@ export class App {
 
   private beforeFrame(dt: number): void {
     this.pads.poll();
+    if (!this.sfx.running && [...this.pads.pads.values()].some((p) => p.anyJustPressed())) this.sfx.resume();
     if (this.state === 'lobby') this.updateLobby(dt);
     else this.updateInGame();
   }
@@ -93,6 +107,7 @@ export class App {
       this.commands.set(slot.index, slot.source.connected ? slot.source.command(dt, slot.settings) : EMPTY_COMMAND);
     }
     this.sim.step(dt, this.commands);
+    this.frameEvents.push(...this.sim.events);
   }
 
   private render(alpha: number, frameSeconds: number): void {
@@ -100,10 +115,12 @@ export class App {
     if (this.state === 'lobby') {
       this.renderLobbyBackdrop();
     } else {
-      this.view.sync(this.sim, alpha);
+      this.view.sync(this.sim, alpha, frameSeconds);
+      for (const e of this.frameEvents) this.handleEvent(e);
       this.view.render();
-      this.updateHud();
+      this.updateHud(frameSeconds);
     }
+    this.frameEvents.length = 0;
     this.debug.update(frameSeconds);
     this.kbm.endFrame();
   }
@@ -131,6 +148,8 @@ export class App {
     }
     if (!this.slots.active.some((s) => s.source === this.kbm) && this.kbm.joinPressed()) this.slots.join(this.kbm);
 
+    this.handleAssistInput();
+
     // Leave: View / Back / − (Backspace on keyboard). A disconnected pad frees its slot in the lobby.
     for (const slot of this.slots.active) {
       if (slot.source.backPressed() || (slot.source instanceof PadSource && !slot.source.connected)) {
@@ -138,7 +157,8 @@ export class App {
       }
     }
 
-    const signature = this.slots.slots.map((s) => (s ? `${s.source.kind}:${s.source.label}` : '-')).join('|');
+    const signature =
+      this.slots.slots.map((s) => (s ? `${s.source.kind}:${s.source.label}:${s.settings.aimAssistLevel}` : '-')).join('|') + this.sfx.running;
     if (signature !== this.lobbySignature) {
       this.lobbySignature = signature;
       const first = humans[0];
@@ -148,7 +168,20 @@ export class App {
         (slot) => leaveGlyph(slot.source),
         humans.length > 0,
         first ? startGlyph(first.source) : 'Start',
+        this.sfx.running,
       );
+    }
+  }
+
+  /** D-pad left/right changes that player's own aim assist level (lobby and pause). */
+  private handleAssistInput(): void {
+    for (const slot of this.slots.active) {
+      const pad = slot.source instanceof PadSource ? slot.source.pad : null;
+      if (!pad) continue;
+      const dir = pad.justPressed(Btn.Right) ? 1 : pad.justPressed(Btn.Left) ? -1 : 0;
+      if (!dir) continue;
+      const max = ASSIST_LEVELS.length - 1;
+      slot.settings.aimAssistLevel = Math.max(0, Math.min(max, slot.settings.aimAssistLevel + dir));
     }
   }
 
@@ -170,6 +203,7 @@ export class App {
       this.sim.addPlayer(slot.index, { x: spawn.x, y: spawn.y + 0.05, z: spawn.z }, 0);
       this.view.addPlayer(slot.index, slot.color);
     }
+    this.view.warmup();
     this.setState('playing');
   }
 
@@ -194,6 +228,7 @@ export class App {
     }
 
     // Paused.
+    this.handleAssistInput();
     if (this.slots.active.some((s) => s.source.backPressed())) {
       this.endMission();
       return;
@@ -208,7 +243,18 @@ export class App {
             `Reconnect the controller for ${lost.map((s) => `Player ${s.index + 1}`).join(', ')}.`,
             'Or press any button on another controller to take over.',
           ]
-        : ['<b>Start</b> / <b>Menu</b> / <b>+</b> to resume', '<b>View</b> / <b>Back</b> / <b>−</b> to leave the mission', '<span style="opacity:.6">Keyboard: P to resume, Backspace to leave</span>'];
+        : [
+            '<b>Start</b> / <b>Menu</b> / <b>+</b> to resume',
+            '<b>View</b> / <b>Back</b> / <b>−</b> to leave the mission',
+            '<span style="opacity:.75">RT fire · LT aim · X reload · Y swap weapon · RB frag · click RS melee · click LS sprint</span>',
+            '<span style="opacity:.6">Keyboard: P to resume, Backspace to leave</span>',
+          ];
+    if (lost.length === 0) {
+      const rows = this.slots.active
+        .filter((s) => s.source.kind === 'pad')
+        .map((s) => `<span style="color:${s.color};font-weight:700">P${s.index + 1}</span> aim assist: <b>◀ ${aimAssistName(s.settings)} ▶</b>`);
+      if (rows.length) lines.push(`${rows.join(' &nbsp; ')}<br><small>Each player: D-pad left/right to change your own</small>`);
+    }
     const sig = lines.join();
     if (sig !== this.pauseSignature) {
       this.pauseSignature = sig;
@@ -216,19 +262,98 @@ export class App {
     }
   }
 
-  private updateHud(): void {
+  private updateHud(dt: number): void {
     const rects = new Map(this.view.viewRects().map((v) => [v.slot, v.rect]));
     this.hud.update(
       this.slots.active
         .filter((s) => rects.has(s.index))
-        .map((s) => ({
-          slot: s.index,
-          rect: rects.get(s.index)!,
-          color: s.color,
-          label: `P${s.index + 1} · ${s.source.label}`,
-          banner: s.source.connected ? null : 'Controller disconnected',
-        })),
+        .map((s) => {
+          const p = this.sim.players.get(s.index);
+          const w = p?.weapons;
+          const m = p?.motor.state;
+          const moving = m ? Math.min(1, Math.hypot(m.vel.x, m.vel.z) / 4.5) : 0;
+          return {
+            slot: s.index,
+            rect: rects.get(s.index)!,
+            color: s.color,
+            label: `P${s.index + 1} · ${s.source.label}`,
+            banner: s.source.connected ? null : 'Controller disconnected',
+            weapon: w
+              ? {
+                  name: w.def.name,
+                  mag: w.mag.mag,
+                  magSize: w.def.magSize,
+                  reserve: w.mag.reserve,
+                  grenades: w.grenades,
+                  reload: w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1,
+                  spreadPx: this.view.spreadToPixels(s.index, w.spread(moving)),
+                  infinite: w.infiniteReserve,
+                  inventory: w.loadout.map((id, i) => ({
+                    name: WEAPONS[id].name,
+                    mode: FIRE_MODE_LABEL[WEAPONS[id].fireMode],
+                    mag: w.ammo[i]!.mag,
+                    reserve: w.ammo[i]!.reserve,
+                    current: i === w.current,
+                  })),
+                  ads: w.ads,
+                  scoped: w.def.scope && w.ads > 0.85,
+                }
+              : null,
+          };
+        }),
+      dt,
     );
+  }
+
+  /** Route one sim event to effects, HUD, sound and rumble. */
+  private handleEvent(e: SimEvent): void {
+    this.view.handleEvent(e, this.sim);
+    switch (e.type) {
+      case 'shot': {
+        const p = this.sim.players.get(e.slot);
+        const def = WEAPONS[e.weapon as keyof typeof WEAPONS];
+        // Pellets after the first are the same trigger pull.
+        if (!def || (def.pellets > 1 && !e.tracer)) break;
+        this.sfx.shot(e.weapon, this.panFor(e.slot));
+        if (p) this.rumble(e.slot, ...def.rumble);
+        break;
+      }
+      case 'hit':
+        if (e.friendly) break;
+        this.hud.hitmarker(e.slot, e.kill, e.head);
+        this.sfx.hitmarker(this.panFor(e.slot), e.kill);
+        break;
+      case 'dryFire':
+        this.sfx.click(this.panFor(e.slot));
+        break;
+      case 'reload':
+        this.sfx.reload(this.panFor(e.slot));
+        break;
+      case 'explosion': {
+        let nearest = Infinity;
+        for (const p of this.sim.players.values()) {
+          const s = p.motor.state.pos;
+          const d = Math.hypot(s.x - e.pos.x, s.y - e.pos.y, s.z - e.pos.z);
+          nearest = Math.min(nearest, d);
+          const strength = Math.max(0, 1 - d / 18);
+          if (strength > 0) this.rumble(p.slot, strength, strength * 0.8, 350);
+        }
+        this.sfx.explosion(0, Math.max(0.25, 1 - nearest / 40));
+        break;
+      }
+    }
+  }
+
+  /** Stereo pan toward a player's side of the screen (PLAN.md §7). */
+  private panFor(slot: number): number {
+    const r = this.view.viewRects().find((v) => v.slot === slot)?.rect;
+    return r ? (r.x + r.w / 2 - 0.5) * 1.2 : 0;
+  }
+
+  private rumble(slot: number, strong: number, weak: number, ms: number): void {
+    const src = this.slots.slots[slot]?.source;
+    // PadState.rumble checks for a vibration actuator and does nothing without one.
+    if (src instanceof PadSource) src.pad?.rumble(strong, weak, ms);
   }
 
   private setState(state: State): void {

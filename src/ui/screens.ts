@@ -1,4 +1,5 @@
 import { MAX_PLAYERS, PLAYER_COLORS, type Slot } from '../input/slots';
+import { aimAssistName } from '../input/settings';
 import type { InputSource } from '../input/sources';
 
 /** A full-screen DOM overlay (lobby, pause). */
@@ -29,6 +30,7 @@ export class LobbyScreen extends Screen {
     leaveHint: (s: Slot) => string,
     canStart: boolean,
     startHint: string,
+    soundOn: boolean,
   ): void {
     const cards = slots
       .slice(0, MAX_PLAYERS)
@@ -37,13 +39,15 @@ export class LobbyScreen extends Screen {
         if (!slot) {
           return `<div class="slot empty" style="--c:${color}"><div class="p">P${i + 1}</div><div class="msg">Press <b>A</b> or <b>Start</b><br>(<b>Enter</b> for keyboard)</div></div>`;
         }
-        return `<div class="slot" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div><div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
+        const assist = slot.source.kind === 'pad' ? `<div class="assist">Aim assist: <span>◀ ${esc(aimAssistName(slot.settings))} ▶</span><br><small>D-pad left/right</small></div>` : '';
+        return `<div class="slot" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div>${assist}<div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
       })
       .join('');
     this.el.innerHTML = `
-      <h1>FIRETEAM</h1>
+      <h1 class="logo"><img src="${import.meta.env.BASE_URL}logo.png" alt="Call of Ducky" /></h1>
       <div class="slots">${cards}</div>
       <div class="footer">${canStart ? `Press <b>${esc(startHint)}</b> to start` : 'Waiting for players…'}</div>
+      ${soundOn ? '' : '<div class="sub">Sound is off until you click or press a key.</div>'}
       <div class="sub">Controller not showing up? Press any button on it. Open <code>?debug=pads</code> to inspect controllers.</div>`;
   }
 }

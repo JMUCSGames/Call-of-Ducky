@@ -53,6 +53,10 @@ export class PlayerMotor {
   private readonly controller: RAPIER.KinematicCharacterController;
   private prevCmd: PlayerCommand = { ...EMPTY_COMMAND };
   private sprintToggle = false;
+  /** Set by the weapon system each tick: heavier guns and ADS slow you down. */
+  speedMult = 1;
+  /** Set by the weapon system: firing or aiming cancels sprint. */
+  sprintBlocked = false;
 
   constructor(
     private readonly world: RAPIER.World,
@@ -99,11 +103,11 @@ export class PlayerMotor {
 
     // Sprint: toggled by an L3 press, held by Shift. Ends when you stop pushing forward or crouch.
     if (pressed(cmd, prev, Act.Sprint)) this.sprintToggle = !this.sprintToggle;
-    if (cmd.moveY < 0.5 || s.crouched) this.sprintToggle = false;
-    s.sprinting = !s.crouched && cmd.moveY >= 0.5 && (this.sprintToggle || has(cmd, Act.SprintHold));
+    if (cmd.moveY < 0.5 || s.crouched || this.sprintBlocked) this.sprintToggle = false;
+    s.sprinting = !s.crouched && !this.sprintBlocked && cmd.moveY >= 0.5 && (this.sprintToggle || has(cmd, Act.SprintHold));
 
     // Horizontal velocity: accelerate toward the stick direction (stick magnitude scales speed).
-    const speed = s.crouched ? MOVE.crouchSpeed : s.sprinting ? MOVE.sprintSpeed : MOVE.walkSpeed;
+    const speed = (s.crouched ? MOVE.crouchSpeed : s.sprinting ? MOVE.sprintSpeed : MOVE.walkSpeed) * this.speedMult;
     const sin = Math.sin(s.yaw);
     const cos = Math.cos(s.yaw);
     // Forward = (-sin, 0, -cos); right = (cos, 0, -sin).
@@ -122,7 +126,8 @@ export class PlayerMotor {
     }
 
     const desired = { x: s.vel.x * dt, y: s.vel.y * dt, z: s.vel.z * dt };
-    this.controller.computeColliderMovement(this.collider, desired);
+    // Thrown grenades (dynamic bodies) don't block players.
+    this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
     const moved = this.controller.computedMovement();
     const grounded = this.controller.computedGrounded();
 

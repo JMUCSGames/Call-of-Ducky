@@ -32,6 +32,10 @@ export interface PlayerCommand {
   pitchDelta: number;
   /** Bitfield of held Act flags. */
   actions: number;
+  /** Player's ADS look-speed setting (multiplies the weapon's own ADS slowdown). */
+  adsLook: number;
+  /** Aim assist strength, 0 (off) to 2. Controllers only; always 0 for mouse. */
+  aimAssist: number;
 }
 
 export const EMPTY_COMMAND: Readonly<PlayerCommand> = Object.freeze({
@@ -40,6 +44,8 @@ export const EMPTY_COMMAND: Readonly<PlayerCommand> = Object.freeze({
   yawDelta: 0,
   pitchDelta: 0,
   actions: 0,
+  adsLook: 1,
+  aimAssist: 0,
 });
 
 export function has(cmd: PlayerCommand, act: number): boolean {

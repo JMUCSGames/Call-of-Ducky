@@ -40,17 +40,114 @@ body {
   font-weight: 600;
   letter-spacing: 0.02em;
 }
-.hud-crosshair {
+/* Dynamic crosshair: four ticks at --gap from the center. */
+.hud-cross {
+  --gap: 8px;
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 6px;
-  height: 6px;
-  margin: -3px 0 0 -3px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.6);
+  width: 0;
+  height: 0;
+  transition: opacity 0.08s;
 }
+.hud-cross i {
+  position: absolute;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+.hud-cross .t,
+.hud-cross .b {
+  width: 2px;
+  height: 9px;
+  left: -1px;
+}
+.hud-cross .t { bottom: var(--gap); }
+.hud-cross .b { top: var(--gap); }
+.hud-cross .l,
+.hud-cross .r {
+  height: 2px;
+  width: 9px;
+  top: -1px;
+}
+.hud-cross .l { right: var(--gap); }
+.hud-cross .r { left: var(--gap); }
+.hud-cross .c {
+  width: 2px;
+  height: 2px;
+  left: -1px;
+  top: -1px;
+}
+
+/* Hitmarker: an X around the center. Red on a kill, bigger on a headshot. */
+.hud-hit {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  --len: 10px;
+  --off: 7px;
+}
+.hud-hit.head { --len: 14px; --off: 9px; }
+.hud-hit i {
+  position: absolute;
+  width: var(--len);
+  height: 2px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  transform-origin: 0 50%;
+}
+.hud-hit.kill i { background: #ff4b3e; }
+.hud-hit i:nth-child(1) { transform: rotate(45deg) translateX(var(--off)); }
+.hud-hit i:nth-child(2) { transform: rotate(135deg) translateX(var(--off)); }
+.hud-hit i:nth-child(3) { transform: rotate(225deg) translateX(var(--off)); }
+.hud-hit i:nth-child(4) { transform: rotate(315deg) translateX(var(--off)); }
+
+/* Sniper scope: black outside a circle, thin crosshair inside. */
+.hud-scope {
+  position: absolute;
+  inset: 0;
+  display: none;
+  background:
+    linear-gradient(#000, #000) center / 100% 2px no-repeat,
+    linear-gradient(#000, #000) center / 2px 100% no-repeat,
+    radial-gradient(circle at center, transparent 0, transparent 38vmin, rgba(0, 0, 0, 0.92) 38.3vmin);
+}
+.hud-view:has(.hud-scope[style*='block']) .hud-cross { display: none; }
+
+.hud-prompt {
+  position: absolute;
+  left: 50%;
+  top: 62%;
+  transform: translateX(-50%);
+  font-size: clamp(14px, 2vh, 28px);
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  color: #ffd166;
+  text-shadow: 0 1px 2px #000;
+}
+
+.hud-ammo {
+  position: absolute;
+  min-width: 9em;
+  padding: 0.4em 0.8em;
+  background: rgba(0, 0, 0, 0.45);
+  border-right: 0.35em solid var(--player-color);
+  text-align: right;
+  font-size: clamp(13px, 1.6vh, 26px);
+}
+.hud-ammo .name { opacity: 0.8; font-size: 0.85em; }
+.hud-ammo .count { font-size: 1.8em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.hud-ammo .count.low { color: #ffd166; }
+.hud-ammo .frags { letter-spacing: 0.2em; color: #9fd36b; }
+.hud-ammo .reload {
+  --p: 0;
+  height: 4px;
+  margin-top: 0.3em;
+  background: linear-gradient(to right, var(--player-color) calc(var(--p) * 100%), rgba(255, 255, 255, 0.2) 0);
+}
+
 .hud-banner {
   position: absolute;
   left: 50%;
@@ -131,4 +228,44 @@ body {
 .lobby .sub {
   font-size: clamp(12px, 1.6vh, 22px);
   opacity: 0.6;
+}
+
+/* Weapon inventory under the ammo counter: every carried gun with its ammo. */
+.hud-ammo .inv {
+  margin-top: 0.35em;
+  padding-top: 0.3em;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+}
+.hud-ammo .inv > div {
+  display: grid;
+  grid-template-columns: 1fr auto 3.6em;
+  gap: 0.6em;
+  opacity: 0.6;
+}
+.hud-ammo .inv > div.cur {
+  opacity: 1;
+  font-weight: 600;
+}
+.hud-ammo .inv .m {
+  opacity: 0.7;
+  font-size: 0.85em;
+  align-self: center;
+}
+
+.lobby .slot .assist { font-size: 0.85em; }
+.lobby .slot .assist span { font-weight: 700; color: var(--c); white-space: nowrap; }
+.lobby .slot .assist small, .screen small { opacity: 0.6; }
+
+/* Lobby logo: as large as fits above the four player cards. */
+.lobby h1.logo {
+  letter-spacing: 0;
+  line-height: 0;
+}
+.lobby h1.logo img {
+  display: block;
+  height: min(34vh, 420px);
+  width: auto;
+  filter: drop-shadow(0 0.6vh 1.2vh rgba(0, 0, 0, 0.5));
 }
