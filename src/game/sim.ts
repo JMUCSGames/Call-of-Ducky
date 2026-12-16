@@ -18,8 +18,12 @@ import { PlayerMotor, type MotorState, type Vec3 } from './player/motor';
 import { Dummy, RANGE_DUMMIES, type DummySpec } from './targets';
 import { damageAt, explosionDamage, viewDir } from './weapons/ballistics';
 import { WeaponUser, eyeOf, type WeaponWorld } from './weapons/weaponUser';
+import { Hostage, HOSTAGE_ID_BASE } from './hostage';
+import { MissionRun } from './mission/runtime';
+import type { MissionCtx, MissionDef, RoleId } from './mission/types';
+import { inBox } from '../world/levelSpec';
 
-export type SimMode = 'range' | 'arena';
+export type SimMode = 'range' | 'arena' | 'mission';
 
 export interface PlayerStats {
   kills: number;
@@ -46,9 +50,17 @@ export interface SimPlayer {
   interact: { kind: 'revive' | 'ammo'; target: number; progress: number } | null;
   spawn: Vec3;
   stats: PlayerStats;
+  /** Action bits newly pressed this tick (mission scripts read these). */
+  pressedActs: number;
+  /** Mission hint for this player right now ("press X to breach"); X doesn't reload while one shows. */
+  prompt: string | null;
 }
 
-type HitRef = { kind: 'dummy'; dummy: Dummy; head: boolean } | { kind: 'enemy'; enemy: Enemy; head: boolean } | { kind: 'player'; slot: number };
+type HitRef =
+  | { kind: 'dummy'; dummy: Dummy; head: boolean }
+  | { kind: 'enemy'; enemy: Enemy; head: boolean }
+  | { kind: 'player'; slot: number }
+  | { kind: 'hostage'; hostage: Hostage };
 
 /** Something players can damage, for health bars and hit events. */
 interface Damageable {
@@ -69,6 +81,8 @@ export interface SimOptions {
   level?: LevelData;
   mode?: SimMode;
   difficulty?: DifficultyId;
+  /** Mission mode: the mission, roles per player slot, and the objective to start at (checkpoint). */
+  mission?: { def: MissionDef; roles: Map<number, RoleId[]>; startAt?: number };
 }
 
 /** Hold Interact this long at the ammo crate. */
@@ -99,6 +113,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   readonly cover: CoverPoint[];
   readonly squad: SquadCoordinator;
   readonly arena: Arena | null;
+  readonly run: MissionRun | null;
+  readonly hostages: Hostage[] = [];
   /** Events from the last step. */
   readonly events: SimEvent[] = [];
   targets: AiTarget[] = [];
@@ -111,19 +127,31 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   private nextSquad = 0;
   /** Per player: seconds until their gunfire can alert enemies again (cheap hearing). */
   private readonly noiseIn = new Map<number, number>();
+  private readonly doorColliders = new Map<string, RAPIER.Collider>();
+  readonly openDoors = new Set<string>();
+  private slowLeft = 0;
+  private slowScale = 1;
+  /** Per player: seconds until the next "ping it first" hint. */
+  private readonly hintIn = new Map<number, number>();
+  private readonly ctx: MissionCtx;
+  private dt = 1 / 60;
 
   constructor(opts: SimOptions = {}) {
     this.world = createWorld();
     this.rng = new Rng(opts.seed ?? 1);
     this.mode = opts.mode ?? 'range';
     this.difficulty = DIFFICULTIES[opts.difficulty ?? 'veteran'];
-    this.friendlyFire = opts.friendlyFire ?? (this.mode === 'arena' && this.difficulty.friendlyFire);
+    this.friendlyFire = opts.friendlyFire ?? (this.mode !== 'range' && this.difficulty.friendlyFire);
     this.infiniteReserve = opts.infiniteReserve ?? false;
     this.grenades = new Grenades(this.world);
     this.level = opts.level ?? null;
     if (this.level) {
       for (const b of this.level.boxes) {
         this.world.createCollider(RAPIER.ColliderDesc.cuboid(b.half.x, b.half.y, b.half.z).setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.rot));
+      }
+      for (const [id, b] of Object.entries(this.level.doors)) {
+        const desc = RAPIER.ColliderDesc.cuboid(b.half.x, b.half.y, b.half.z).setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.rot);
+        this.doorColliders.set(id, this.world.createCollider(desc));
       }
       this.navMesh = new Nav(this.level.navPositions, this.level.navIndices);
       this.cover = generateCover(this.level.boxes, this.navMesh);
@@ -133,7 +161,96 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     }
     this.squad = new SquadCoordinator(this.difficulty.shooters + 1, this.difficulty.grenadeCooldown);
     this.arena = this.mode === 'arena' ? new Arena() : null;
+    this.run = opts.mission ? new MissionRun(opts.mission.def, opts.mission.roles, opts.mission.startAt ?? 0) : null;
     (opts.dummies ?? []).forEach((spec) => this.addDummy(spec));
+    const sim = this;
+    this.ctx = {
+      sim,
+      get run() {
+        return sim.run!;
+      },
+      get dt() {
+        return sim.dt;
+      },
+      withRole: (role) => [...sim.players.values()].filter((p) => sim.run?.roles.get(p.slot)?.includes(role)),
+      inVolume: (p, volume) => {
+        const b = sim.level?.volumes[volume];
+        if (!b) throw new Error(`Mission volume missing: ${volume}`);
+        const pos = p.motor.state.pos;
+        return inBox(b, { x: pos.x, y: pos.y + 0.9, z: pos.z });
+      },
+      pressed: (p, act) => (p.pressedActs & act) !== 0,
+      marker: (name) => {
+        const m = sim.level?.markers[name];
+        if (!m) throw new Error(`Mission marker missing: ${name}`);
+        return { ...m.pos };
+      },
+    };
+  }
+
+  /** Mission context for scripts and the HUD (objective text, prompts). */
+  get missionCtx(): MissionCtx {
+    return this.ctx;
+  }
+
+  /** Slow motion factor for the frame loop (1 = normal). The sim itself always steps the same. */
+  get timeScale(): number {
+    return this.slowLeft > 0 ? this.slowScale : 1;
+  }
+
+  newSquad(): number {
+    return this.nextSquad++;
+  }
+
+  /** Remove a door's collider (scripts open breach doors). */
+  openDoor(id: string): void {
+    const c = this.doorColliders.get(id);
+    if (!c || this.openDoors.has(id)) return;
+    const t = c.translation();
+    this.world.removeCollider(c, false);
+    this.openDoors.add(id);
+    this.emit({ type: 'door', id, pos: { x: t.x, y: t.y, z: t.z } });
+  }
+
+  /** `seconds` of real time at `scale` speed. */
+  slowMo(seconds: number, scale: number): void {
+    this.slowScale = scale;
+    this.slowLeft = seconds * scale;
+    this.emit({ type: 'slowMo', seconds, scale });
+  }
+
+  /** Teleport players to `${prefix}_1..4` (checkpoint restarts). */
+  moveToMarkers(prefix: string): void {
+    for (const p of this.players.values()) {
+      const m = this.level?.markers[`${prefix}_${p.slot + 1}`];
+      if (!m) continue;
+      p.motor.teleport({ x: m.pos.x, y: m.pos.y + 0.05, z: m.pos.z });
+      p.motor.state.yaw = m.yaw;
+      p.spawn = { ...p.motor.state.pos };
+      copyState(p.motor.state, p.prev);
+    }
+  }
+
+  /** Training: down a player with no bleed-out (Proving Ground revive drill). */
+  trainingDown(p: SimPlayer): void {
+    if (p.health.state !== 'up') return;
+    p.health.bleedOut = 1e6;
+    p.health.grace = 0;
+    if (p.health.damage(1e6) === 'downed') this.goDown(p);
+  }
+
+  addHostage(pos: Vec3, yaw: number): Hostage {
+    const at = this.navMesh?.closest(pos) ?? pos;
+    const h = new Hostage(HOSTAGE_ID_BASE + this.hostages.length, this.world, { x: at.x, y: at.y + 0.05, z: at.z }, yaw);
+    this.hostages.push(h);
+    this.hitRefs.set(h.motor.collider.handle, { kind: 'hostage', hostage: h });
+    return h;
+  }
+
+  private damageHostage(h: Hostage, amount: number, by: number): void {
+    if (!h.alive) return;
+    const killed = h.damage(amount);
+    this.emit({ type: 'hostageHit', id: h.id, by, killed });
   }
 
   static withRange(opts: SimOptions = {}): Sim {
@@ -178,6 +295,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       interact: null,
       spawn: { ...spawn },
       stats: { kills: 0, downs: 0, revives: 0, deaths: 0, shots: 0, hits: 0, damage: 0, friendlyHits: 0 },
+      pressedActs: 0,
+      prompt: null,
     };
     this.players.set(slot, p);
     this.hitRefs.set(motor.collider.handle, { kind: 'player', slot });
@@ -208,6 +327,9 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
   step(dt: number, commands: ReadonlyMap<number, PlayerCommand>): void {
     this.events.length = 0;
+    this.dt = dt;
+    if (this.slowLeft > 0) this.slowLeft -= dt;
+    for (const [slot, t] of this.hintIn) this.hintIn.set(slot, t - dt);
     for (const d of this.dummies) d.step(dt);
     for (const [slot, t] of this.noiseIn) this.noiseIn.set(slot, t - dt);
 
@@ -218,12 +340,23 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     for (const p of this.players.values()) {
       copyState(p.motor.state, p.prev);
       const cmd = commands.get(p.slot) ?? EMPTY_COMMAND;
+      p.pressedActs = cmd.actions & ~p.prevCmd.actions;
       this.stepPlayer(p, cmd, dt);
       p.prevCmd = cmd;
     }
 
     this.refreshTargets();
     for (const e of this.enemies) e.step(dt, this);
+    if (this.hostages.length > 0) {
+      const up = new Map<number, Vec3>();
+      for (const p of this.players.values()) if (p.health.state === 'up') up.set(p.slot, p.motor.state.pos);
+      for (const h of this.hostages) h.step(dt, this.navMesh, up);
+    }
+    if (this.run) {
+      this.run.step(this.ctx);
+      const o = this.run.phase === 'running' ? this.run.current : null;
+      for (const p of this.players.values()) p.prompt = o?.prompt && p.health.state === 'up' ? o.prompt(this.ctx, p) : null;
+    }
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i]!;
       if (e.alive || e.deadFor < CORPSE_TIME) continue;
@@ -235,6 +368,10 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
     for (const g of this.grenades.step(dt)) this.explode(g.owner, g.pos);
     this.pings.step(dt, (id) => {
+      if (id < ENEMY_ID_BASE) {
+        const d = this.dummies[id];
+        return d?.alive ? { x: d.chest.x, y: d.chest.y + 1.2, z: d.chest.z } : null;
+      }
       const e = this.enemy(id);
       return e?.alive ? { x: e.pos.x, y: e.pos.y + 2.1, z: e.pos.z } : null;
     });
@@ -244,7 +381,10 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     this.grenades.syncPositions();
 
     // Everyone down or dead at once: mission failed.
-    if (this.arena && this.players.size > 0 && [...this.players.values()].every((p) => p.health.state !== 'up')) this.arena.fail(this);
+    if (this.players.size > 0 && [...this.players.values()].every((p) => p.health.state !== 'up')) {
+      this.arena?.fail(this);
+      if (this.run && this.run.phase === 'running') this.run.fail(this.ctx, 'Everyone went down');
+    }
     this.tick++;
   }
 
@@ -265,7 +405,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     }
     const using = h.state === 'up' && this.updateInteract(p, cmd, dt);
     // X is "use" while something is in reach; tapping it doesn't also reload.
-    if (p.interact) c = { ...c, actions: c.actions & ~Act.Reload };
+    if (p.interact || p.prompt) c = { ...c, actions: c.actions & ~Act.Reload };
     if (using) c = { ...c, moveX: 0, moveY: 0, actions: c.actions & ~(Act.Fire | Act.Ads | Act.Lethal | Act.Melee | Act.Swap) };
 
     const m = p.motor.state;
@@ -387,6 +527,12 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     const dir = viewDir(m.yaw + p.weapons.recoilYaw, m.pitch + p.weapons.recoilPitch);
     const hit = this.world.castRay(new RAPIER.Ray(eye, dir), PING.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, p.motor.body);
     const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
+    if (ref?.kind === 'dummy' && ref.dummy.alive) {
+      const d = ref.dummy;
+      const added = this.pings.add(p.slot, 'enemy', { x: d.chest.x, y: d.chest.y + 1.2, z: d.chest.z }, d.id);
+      if (added) this.emit({ type: 'ping', slot: p.slot, kind: 'enemy', pos: { ...added.pos } });
+      return;
+    }
     let enemy = ref?.kind === 'enemy' && ref.enemy.alive ? ref.enemy : null;
     if (!enemy) {
       let bestAngle = (PING.enemyConeDeg * Math.PI) / 180;
@@ -422,16 +568,20 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     }
     this.emit({ type: 'playerHit', slot: p.slot, amount, from: { ...from }, friendly: source >= 0 });
     if (r === 'downed') {
-      p.motor.downed = true;
-      p.weapons.forceSidearm();
-      p.snap = null;
-      if (p.interact?.kind === 'revive') this.stopReviving(p, p.interact.target);
-      p.interact = null;
-      p.stats.downs++;
-      this.emit({ type: 'downed', slot: p.slot });
+      this.goDown(p);
     } else if (r === 'died') {
       this.onDied(p);
     }
+  }
+
+  private goDown(p: SimPlayer): void {
+    p.motor.downed = true;
+    p.weapons.forceSidearm();
+    p.snap = null;
+    if (p.interact?.kind === 'revive') this.stopReviving(p, p.interact.target);
+    p.interact = null;
+    p.stats.downs++;
+    this.emit({ type: 'downed', slot: p.slot });
   }
 
   private onDied(p: SimPlayer): void {
@@ -498,9 +648,10 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       end: { x: origin.x + dir.x * dist, y: origin.y + dir.y * dist, z: origin.z + dir.z * dist },
       hitNormal: hit ? { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z } : null,
       tracer: this.rng.next() < 0.5,
-      surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' ? 'player' : 'target',
+      surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' || ref.kind === 'hostage' ? 'player' : 'target',
       enemy: e.id,
     });
+    if (ref?.kind === 'hostage') this.damageHostage(ref.hostage, w.damage * this.difficulty.damageMult, -1);
     if (ref?.kind !== 'player') return;
     const p = this.players.get(ref.slot);
     if (!p) return;
@@ -553,6 +704,22 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     return true;
   }
 
+  /** Bring players who bled out back next to a teammate who is up (missions: on each objective). */
+  respawnDead(): void {
+    const up = [...this.players.values()].find((q) => q.health.state === 'up');
+    if (!up) return;
+    for (const p of this.players.values()) {
+      if (p.health.state !== 'dead') continue;
+      const at = this.navMesh?.closest({ ...up.motor.state.pos, x: up.motor.state.pos.x + 1 }) ?? up.motor.state.pos;
+      p.motor.setEnabled(true);
+      p.motor.teleport({ x: at.x, y: at.y + 0.05, z: at.z });
+      copyState(p.motor.state, p.prev);
+      p.health.respawn();
+      p.weapons.refill();
+      this.emit({ type: 'respawned', slot: p.slot });
+    }
+  }
+
   endOfWave(): void {
     for (const p of this.players.values()) {
       const h = p.health;
@@ -603,9 +770,15 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         end,
         hitNormal: hit ? { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z } : null,
         tracer: tracer && i === 0,
-        surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' ? 'player' : 'target',
+        surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' || ref.kind === 'hostage' ? 'player' : 'target',
       });
       if (!ref) return;
+      if (ref.kind === 'hostage') {
+        any = true;
+        friendly = true;
+        this.damageHostage(ref.hostage, damageAt(dist, def), slot);
+        return;
+      }
       const headHit = ref.kind !== 'player' && ref.head;
       const dmg = damageAt(dist, def) * (headHit ? def.headMultiplier : 1);
       if (ref.kind === 'player') {
@@ -636,9 +809,16 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   }
 
   /** Damage a practice target or an enemy; returns it (for events) and whether it died. */
-  private damageTarget(ref: Exclude<HitRef, { kind: 'player' }>, dmg: number, slot: number, from: Vec3): { target: Damageable; killed: boolean } {
+  private damageTarget(ref: Extract<HitRef, { kind: 'dummy' | 'enemy' }>, dmg: number, slot: number, from: Vec3): { target: Damageable; killed: boolean } {
     if (ref.kind === 'dummy') {
       const d = ref.dummy;
+      if (d.shielded && !this.pings.list.some((pg) => pg.enemy === d.id)) {
+        if ((this.hintIn.get(slot) ?? 0) <= 0) {
+          this.hintIn.set(slot, 2.5);
+          this.emit({ type: 'message', text: 'Shielded: ping it first (D-pad ▲ / Q)', seconds: 2.5, slot });
+        }
+        return { target: { id: d.id, health: d.health, maxHealth: d.maxHealth, heavy: d.heavy }, killed: false };
+      }
       const killed = d.damage(dmg);
       return { target: { id: d.id, health: d.health, maxHealth: d.maxHealth, heavy: d.heavy }, killed };
     }
@@ -665,7 +845,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     const shooter = this.players.get(slot);
     const hit = this.world.castRay(new RAPIER.Ray(origin, dir), MELEE.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, shooter?.motor.body);
     const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
-    if (!ref || ref.kind === 'player') return !!hit;
+    if (!ref || ref.kind === 'player' || ref.kind === 'hostage') return !!hit;
     const { target, killed } = this.damageTarget(ref, MELEE.damage, slot, origin);
     this.emitDamage(slot, target, MELEE.damage, false, killed);
     this.emit({ type: 'hit', slot, head: false, kill: killed, damage: MELEE.damage, friendly: false });
@@ -721,6 +901,11 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         const dmg = blast({ x: s.pos.x, y: s.pos.y + Math.min(1.1, s.eyeHeight - 0.4), z: s.pos.z });
         if (dmg > 0) this.damagePlayer(p, dmg * (owner < 0 ? this.difficulty.damageMult : 1), pos, owner);
       }
+    }
+    for (const h of this.hostages) {
+      if (!h.alive) continue;
+      const dmg = blast(h.chest);
+      if (dmg > 0) this.damageHostage(h, dmg, owner);
     }
     if (damage > 0) this.emit({ type: 'hit', slot: owner, head: false, kill: kills > 0, damage, friendly: false });
   }

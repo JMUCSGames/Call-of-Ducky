@@ -17,7 +17,17 @@ export interface LevelBox {
  * input, spawns and pickups. Plain data, no three.js, so the sim (and tests and,
  * later, a server) can load a level without rendering it.
  */
+export interface LevelMarker {
+  pos: Vec3;
+  /** Facing, radians. */
+  yaw: number;
+}
+
+/** A trigger box (yaw only). */
+export type LevelVolume = LevelBox;
+
 export interface LevelData {
+  name: string;
   boxes: LevelBox[];
   /** Triangle soup for the navmesh (flat xyz positions, triangle indices). */
   navPositions: number[];
@@ -26,4 +36,8 @@ export interface LevelData {
   /** Places enemy squads come from (arena waves). */
   enemySpawns: Vec3[];
   ammoCrates: Vec3[];
+  markers: Record<string, LevelMarker>;
+  volumes: Record<string, LevelVolume>;
+  /** Closed until a script opens them; not part of the navmesh. */
+  doors: Record<string, LevelBox>;
 }

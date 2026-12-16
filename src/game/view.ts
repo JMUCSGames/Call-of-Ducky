@@ -3,13 +3,14 @@ import { MOVE } from './player/motor';
 import { DUMMY } from './targets';
 import { ENEMY_ID_BASE } from './events';
 import { EnemyModels } from '../render/enemyModels';
+import { HostageModels } from '../render/hostageModels';
 import type { Renderer } from '../render/renderer';
 import { Effects } from '../render/effects';
 import { computeLayout, verticalFov, type Rect, type SplitLayout, type SplitOrientation } from '../render/layout';
 import { qualityFor, type QualityPreset } from '../render/quality';
 import { ALL_BAR_LAYERS, TargetBars, barLayer } from '../render/targetBars';
 import { Viewmodel } from '../render/viewmodel';
-import type { Greybox } from '../world/greybox';
+import type { LevelVisuals } from '../world/levelSpec';
 import type { SimEvent } from './events';
 import type { Sim, SimPlayer } from './sim';
 
@@ -44,6 +45,7 @@ export class GameView {
   private readonly dummyFlash: number[] = [];
   private readonly bars: TargetBars;
   private readonly enemyModels: EnemyModels;
+  private readonly hostageModels: HostageModels;
   /** Tactical-map diamonds for pings (pooled). */
   private readonly pingMarkers: THREE.Mesh[] = [];
   private readonly pingGeo = new THREE.OctahedronGeometry(1.1);
@@ -62,24 +64,47 @@ export class GameView {
   constructor(
     private readonly renderer: Renderer,
     readonly scene: THREE.Scene,
-    private readonly level: Greybox,
+    private level: LevelVisuals,
   ) {
-    const b = level.bounds;
-    const half = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) / 2 + 2;
-    this.mapCamera = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 200);
-    this.mapCamera.position.set((b.min.x + b.max.x) / 2, 80, (b.min.z + b.max.z) / 2);
+    this.mapCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
     this.mapCamera.up.set(0, 0, -1); // north up
-    this.mapCamera.lookAt((b.min.x + b.max.x) / 2, 0, (b.min.z + b.max.z) / 2);
+    this.fitMap();
     this.mapCamera.layers.enableAll();
     for (const l of ALL_BAR_LAYERS) this.mapCamera.layers.disable(l);
     this.effects = new Effects(scene);
     this.bars = new TargetBars(scene);
     this.enemyModels = new EnemyModels(scene, MAP_LAYER);
+    this.hostageModels = new HostageModels(scene, MAP_LAYER);
+  }
+
+  /** Switch to another level's visuals (the caller builds and disposes them). */
+  setLevel(level: LevelVisuals): void {
+    this.level = level;
+    this.fitMap();
+    const q = this.quality;
+    this.quality = { ...q, shadowMapSize: -1 }; // force the shadow settings onto the new sun
+    this.applyQuality(q);
+  }
+
+  /** Hide a breached door. */
+  openDoor(id: string): void {
+    const d = this.level.doors.get(id);
+    if (d) d.visible = false;
+  }
+
+  private fitMap(): void {
+    const b = this.level.bounds;
+    const half = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) / 2 + 2;
+    this.mapCamera.top = half;
+    this.mapCamera.bottom = -half;
+    this.mapCamera.position.set((b.min.x + b.max.x) / 2, 80, (b.min.z + b.max.z) / 2);
+    this.mapCamera.lookAt((b.min.x + b.max.x) / 2, 0, (b.min.z + b.max.z) / 2);
   }
 
   /** New mission: drop everything that belonged to the old sim. */
   reset(): void {
     this.enemyModels.reset();
+    this.hostageModels.reset();
     this.bars.clear();
     for (const g of this.dummyMeshes) this.scene.remove(g);
     this.dummyMeshes.length = 0;
@@ -254,6 +279,7 @@ export class GameView {
     }
     this.syncDummies(sim, alpha, dt);
     this.enemyModels.sync(sim.enemies, alpha, dt);
+    this.hostageModels.sync(sim.hostages, alpha);
     this.syncPings(sim);
     this.syncGrenades(sim, alpha);
     this.effects.update(dt);
@@ -440,7 +466,19 @@ export class GameView {
         band.position.y = DUMMY.chestY;
         pivot.add(band);
       }
+      if (sim.dummies[this.dummyMeshes.length]!.shielded) {
+        // Shield bubble: visible until someone pings the target.
+        const shield = new THREE.Mesh(
+          new THREE.SphereGeometry(0.75, 16, 12),
+          new THREE.MeshStandardMaterial({ color: 0x5fb8ff, emissive: 0x2a6fb0, transparent: true, opacity: 0.35, depthWrite: false }),
+        );
+        shield.name = 'shield';
+        shield.position.y = 1.05;
+        shield.scale.y = 1.35;
+        g.userData.shield = shield;
+      }
       g.add(pivot, stand);
+      if (g.userData.shield) g.add(g.userData.shield as THREE.Mesh);
       this.scene.add(g);
       this.dummyMeshes.push(g);
     }
@@ -448,6 +486,8 @@ export class GameView {
       const g = this.dummyMeshes[i]!;
       g.position.set(d.prev.x + (d.pos.x - d.prev.x) * alpha, d.prev.y + (d.pos.y - d.prev.y) * alpha, d.prev.z + (d.pos.z - d.prev.z) * alpha);
       g.children[0]!.rotation.x = -d.down * (Math.PI / 2) * 0.95;
+      const shield = d.shielded ? g.getObjectByName('shield') : undefined;
+      if (shield) shield.visible = d.alive && !sim.pings.list.some((pg) => pg.enemy === d.id);
       // Brief white flash when hit.
       const flash = (this.dummyFlash[i] ?? 0) - dt;
       this.dummyFlash[i] = flash;

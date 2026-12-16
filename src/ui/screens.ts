@@ -18,6 +18,23 @@ class Screen {
   }
 }
 
+export interface LobbyMode {
+  name: string;
+  detail: string;
+  prev: string;
+  next: string;
+  /** Earned stars, e.g. "★★☆", or empty. */
+  stars: string;
+  difficulty: { name: string; prev: string; next: string; ff: boolean } | null;
+}
+
+export interface LobbyRole {
+  name: string;
+  brief: string;
+  /** HTML: how to change it. */
+  hint: string;
+}
+
 /** Join screen: four slots, "press A to join" (PLAN.md §9). */
 export class LobbyScreen extends Screen {
   constructor() {
@@ -31,7 +48,8 @@ export class LobbyScreen extends Screen {
     canStart: boolean,
     startHint: string,
     soundOn: boolean,
-    mode: { name: string; detail: string; prev: string; next: string },
+    mode: LobbyMode,
+    roles: (LobbyRole | null)[] = [],
   ): void {
     const cards = slots
       .slice(0, MAX_PLAYERS)
@@ -41,13 +59,19 @@ export class LobbyScreen extends Screen {
           return `<div class="slot empty" style="--c:${color}"><div class="p">P${i + 1}</div><div class="msg">Press <b>A</b> or <b>Start</b><br>(<b>Enter</b> for keyboard)</div></div>`;
         }
         const assist = slot.source.kind === 'pad' ? `<div class="assist">Aim assist: <span>◀ ${esc(aimAssistName(slot.settings))} ▶</span><br><small>D-pad left/right</small></div>` : '';
-        return `<div class="slot" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div>${assist}<div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
+        const r = roles[i];
+        const role = r ? `<div class="role">${esc(r.name)} <small>${esc(r.brief)}<br>${r.hint}</small></div>` : '';
+        return `<div class="slot" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div>${role}${assist}<div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
       })
       .join('');
     this.el.innerHTML = `
       <h1 class="logo"><img src="${import.meta.env.BASE_URL}logo.png" alt="Call of Ducky" /></h1>
       <div class="slots">${cards}</div>
-      <div class="mode"><b>${esc(mode.prev)}</b> <span>${esc(mode.name)}</span> <b>${esc(mode.next)}</b><small>${esc(mode.detail)}</small></div>
+      <div class="mode"><b>${esc(mode.prev)}</b> <span>${esc(mode.name)}</span>${mode.stars ? `<span class="stars">${mode.stars}</span>` : ''} <b>${esc(mode.next)}</b>${
+        mode.difficulty
+          ? `<span class="diff"><b>${esc(mode.difficulty.prev)}</b>${esc(mode.difficulty.name)}${mode.difficulty.ff ? ' · <span class="ff">FRIENDLY FIRE ON</span>' : ''}<b>${esc(mode.difficulty.next)}</b></span>`
+          : ''
+      }<small>${esc(mode.detail)}</small></div>
       <div class="footer">${canStart ? `Press <b>${esc(startHint)}</b> to start` : 'Waiting for players…'}</div>
       ${soundOn ? '' : '<div class="sub">Sound is off until you click or press a key.</div>'}
       <div class="sub">Controller not showing up? Press any button on it. Open <code>?debug=pads</code> to inspect controllers.</div>`;
@@ -79,13 +103,14 @@ export interface ResultRow {
   accuracy: number;
 }
 
-/** End of an arena run: won or failed, time, and per-player stats. */
+/** End of a run: won or failed, time, stars, and per-player stats. */
 export class ResultsScreen extends Screen {
   constructor() {
     super('results');
   }
 
-  render(won: boolean, summary: string, rows: ResultRow[], hints: string): void {
+  render(o: { title: string; won: boolean; summary: string; reason?: string; stars?: string; rows: ResultRow[]; hints: string }): void {
+    const { won, rows } = o;
     const body = rows
       .map(
         (r) =>
@@ -93,9 +118,11 @@ export class ResultsScreen extends Screen {
       )
       .join('');
     this.el.innerHTML = `
-      <h1 class="${won ? 'won' : 'failed'}">${won ? 'ARENA CLEARED' : 'MISSION FAILED'}</h1>
-      <p>${esc(summary)}</p>
+      <h1 class="${won ? 'won' : 'failed'}">${esc(o.title)}</h1>
+      ${o.stars ? `<div class="stars">${o.stars}</div>` : ''}
+      ${o.reason ? `<p class="reason">${esc(o.reason)}</p>` : ''}
+      <p>${esc(o.summary)}</p>
       <table><tr><th></th><th>Kills</th><th>Revives</th><th>Downed</th><th>Bled out</th><th>Accuracy</th></tr>${body}</table>
-      <p>${hints}</p>`;
+      <p>${o.hints}</p>`;
   }
 }

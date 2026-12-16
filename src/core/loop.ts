@@ -60,6 +60,8 @@ export interface LoopOptions {
 
 /** Drives a FixedStepAccumulator from requestAnimationFrame. */
 export class GameLoop {
+  /** Slow motion: fewer fixed sim steps per real second (the sim itself never sees it). */
+  timeScale = 1;
   private readonly acc = new FixedStepAccumulator();
   private rafId = 0;
   private lastTime = -1;
@@ -111,7 +113,7 @@ export class GameLoop {
     this.lastRenderTime = nowMs;
 
     this.cb.beforeFrame?.(frameSeconds);
-    const { steps, alpha } = this.acc.advance(frameSeconds);
+    const { steps, alpha } = this.acc.advance(frameSeconds * this.timeScale);
     for (let i = 0; i < steps; i++) {
       this.cb.step(SIM_DT, this._tick + 1);
       this._tick++;

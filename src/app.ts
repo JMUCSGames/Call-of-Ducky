@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import { Sfx } from './audio/sfx';
-import type { DifficultyId } from './content/enemies';
+import { DIFFICULTIES } from './content/enemies';
+import { MISSION_DEFS } from './content/missions';
 import { WEAPONS } from './content/weapons';
 import { GameLoop } from './core/loop';
 import { DebugOverlay } from './debug/overlay';
 import { ASSIST_LEVELS } from './game/aimAssist';
 import type { SimEvent } from './game/events';
+import { assignRoles } from './game/mission/runtime';
+import type { MissionDef, RoleId } from './game/mission/types';
+import { DIFFICULTY_ORDER, Progress, formatTime } from './game/progress';
 import { HEALTH } from './game/player/health';
-import { Sim, type SimMode, type SimPlayer } from './game/sim';
+import { Sim, type SimPlayer } from './game/sim';
 import { GameView } from './game/view';
 import { Btn } from './input/buttons';
 import { EMPTY_COMMAND, type PlayerCommand } from './input/command';
@@ -19,20 +23,35 @@ import { BotSource, KeyboardMouseSource, PadSource, type InputSource } from './i
 import type { Renderer } from './render/renderer';
 import { Hud, type HudMarker, type HudPlayer } from './ui/hud';
 import { LobbyScreen, PauseScreen, ResultsScreen } from './ui/screens';
-import { buildGreybox, greyboxLevel, type Greybox } from './world/greybox';
+import { GREYBOX } from './world/greybox';
+import { buildLevelData, buildLevelVisuals, disposeLevelVisuals, type LevelSpec, type LevelVisuals } from './world/levelSpec';
 import type { LevelData } from './world/level';
 
 type State = 'lobby' | 'playing' | 'paused' | 'results';
 
 const FIRE_MODE_LABEL = { auto: 'AUTO', semi: 'SEMI', pump: 'PUMP', bolt: 'BOLT' } as const;
 
-/** What the lobby can start (LB/RB to pick). */
-const MISSIONS: { mode: SimMode; difficulty: DifficultyId; name: string; detail: string }[] = [
-  { mode: 'arena', difficulty: 'recruit', name: 'Arena · Recruit', detail: 'Survive 5 waves together. Forgiving enemies, long bleed-out.' },
-  { mode: 'arena', difficulty: 'veteran', name: 'Arena · Veteran', detail: 'Survive 5 waves together. The intended challenge.' },
-  { mode: 'arena', difficulty: 'hardmode', name: 'Arena · Hardmode', detail: 'Accurate enemies, short bleed-out, friendly fire ON.' },
-  { mode: 'range', difficulty: 'veteran', name: 'Practice Range', detail: 'Targets and unlimited ammo. No enemies.' },
+/** What the lobby can start: LB/RB picks the mode, LT/RT the difficulty. */
+interface ModeDef {
+  kind: 'mission' | 'arena' | 'range';
+  id: string;
+  name: string;
+  detail: string;
+  level: LevelSpec;
+  mission?: MissionDef;
+}
+
+const MODES: ModeDef[] = [
+  ...MISSION_DEFS.map((m): ModeDef => ({ kind: 'mission', id: m.id, name: m.name, detail: m.summary, level: m.level, mission: m })),
+  { kind: 'arena', id: 'arena', name: 'Arena', detail: 'Survive 5 waves together on the greybox yard.', level: GREYBOX },
+  { kind: 'range', id: 'range', name: 'Practice Range', detail: 'Targets and unlimited ammo. No enemies.', level: GREYBOX },
 ];
+
+const DIFFICULTY_DETAIL = {
+  recruit: 'Forgiving enemies, long bleed-out.',
+  veteran: 'The intended challenge.',
+  hardmode: 'Accurate enemies, short bleed-out.',
+} as const;
 
 /** Seconds between the mission ending and the results screen. */
 const RESULTS_DELAY = 3;
@@ -45,12 +64,13 @@ const RESULTS_DELAY = 3;
 export class App {
   private state: State = 'lobby';
   private readonly scene = new THREE.Scene();
-  private readonly levelData: LevelData = greyboxLevel();
+  private levelSpec: LevelSpec;
+  private levelData: LevelData;
   private sim: Sim;
   private readonly sfx = new Sfx();
   /** Sim events from this frame's ticks, handled once at render time. */
   private readonly frameEvents: SimEvent[] = [];
-  private readonly level: Greybox;
+  private level: LevelVisuals;
   private readonly view: GameView;
   private readonly pads = new GamepadManager();
   private readonly slots = new PlayerSlots();
@@ -66,12 +86,24 @@ export class App {
   private lobbySignature = '';
   private pauseSignature = '';
   private lobbyTime = 0;
-  private missionIndex = 1;
+  private modeIndex = 0;
+  private diffIndex = 1;
+  /** Role each player picked in the lobby, by slot. */
+  private readonly rolePrefs = new Map<number, RoleId>();
+  /** Objective index the next run starts at (checkpoint retry). */
+  private startAt = 0;
+  /** Where a failed mission can be retried from. */
+  private retryCheckpoint = 0;
+  private readonly progress = new Progress();
+  /** Radio lines on screen: text, seconds left, and for whom (undefined = everyone). */
+  private radio: { text: string; left: number; slot?: number }[] = [];
   /** Counts down after the arena is won or lost, then shows results. */
   private endTimer = -1;
 
   constructor(private readonly renderer: Renderer) {
-    this.level = buildGreybox(this.scene);
+    this.levelSpec = this.mode.level;
+    this.levelData = buildLevelData(this.levelSpec);
+    this.level = buildLevelVisuals(this.scene, this.levelSpec);
     this.sim = this.createSim();
     this.view = new GameView(renderer, this.scene, this.level);
     this.kbm = new KeyboardMouseSource(renderer.canvas);
@@ -92,9 +124,15 @@ export class App {
     // ?bots=N fills slots with wandering placeholder players (for 3–4P perf testing).
     const bots = Number(params.get('bots') ?? 0);
     for (let i = 0; i < Math.min(bots, 3); i++) this.addBot();
-    // ?mode=range|recruit|veteran|hardmode preselects the lobby option.
-    const pick = MISSIONS.findIndex((m) => m.difficulty === params.get('mode') || (params.get('mode') === 'range' && m.mode === 'range'));
-    if (pick >= 0) this.missionIndex = pick;
+    // ?mode=<mission id>|arena|range and ?difficulty=recruit|veteran|hardmode preselect the lobby.
+    // (?mode=recruit|veteran|hardmode still means the arena on that difficulty.)
+    const modeParam = params.get('mode') ?? '';
+    const asDiff = DIFFICULTY_ORDER.indexOf(modeParam as never);
+    const pick = asDiff >= 0 ? MODES.findIndex((m) => m.kind === 'arena') : MODES.findIndex((m) => m.id === modeParam);
+    if (pick >= 0) this.modeIndex = pick;
+    const diff = DIFFICULTY_ORDER.indexOf((params.get('difficulty') ?? '') as never);
+    if (diff >= 0 || asDiff >= 0) this.diffIndex = diff >= 0 ? diff : asDiff;
+    this.useLevel(this.mode.level);
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -126,23 +164,72 @@ export class App {
     };
   }
 
-  private get mission() {
-    return MISSIONS[this.missionIndex]!;
+  private get mode(): ModeDef {
+    return MODES[this.modeIndex]!;
+  }
+
+  private get difficulty() {
+    return DIFFICULTIES[DIFFICULTY_ORDER[this.diffIndex]!];
+  }
+
+  /** Swap the level's visuals and data (lobby selection or mission start). */
+  private useLevel(spec: LevelSpec): void {
+    if (spec === this.levelSpec && this.view) return;
+    if (spec !== this.levelSpec) {
+      disposeLevelVisuals(this.scene, this.level);
+      this.levelSpec = spec;
+      this.levelData = buildLevelData(spec);
+      this.level = buildLevelVisuals(this.scene, spec);
+    }
+    this.view?.setLevel(this.level);
+  }
+
+  /** Roles for the players in the lobby, honoring their picks (PLAN.md §6 role scaling). */
+  private lobbyRoles(): Map<number, RoleId[]> {
+    const def = this.mode.mission;
+    if (!def) return new Map();
+    const slots = this.slots.active.map((s) => s.index).sort((a, b) => a - b);
+    const all = [...def.roles.core, ...def.roles.extra].map((r) => r.id);
+    const taken = new Set<RoleId>();
+    const order = slots.map((slot) => {
+      const want = this.rolePrefs.get(slot);
+      const pick = want && !taken.has(want) && all.includes(want) ? want : all.find((r) => !taken.has(r))!;
+      taken.add(pick);
+      return pick;
+    });
+    return assignRoles(def, slots, order);
+  }
+
+  /** D-pad up/down in the lobby: take the next role, swapping with whoever had it. */
+  private cycleRole(slot: number, dir: number): void {
+    const def = this.mode.mission;
+    const roles = this.lobbyRoles();
+    if (!def || roles.size < 2) return;
+    const all = [...def.roles.core, ...def.roles.extra].map((r) => r.id).slice(0, Math.max(2, roles.size));
+    for (const [s, r] of roles) this.rolePrefs.set(s, r[0]!);
+    const mine = this.rolePrefs.get(slot)!;
+    const next = all[(all.indexOf(mine) + dir + all.length) % all.length]!;
+    const holder = [...this.rolePrefs.entries()].find(([s, r]) => r === next && s !== slot && roles.has(s));
+    if (holder) this.rolePrefs.set(holder[0], mine);
+    this.rolePrefs.set(slot, next);
   }
 
   private createSim(): Sim {
-    const m = this.mission;
+    const m = this.mode;
     // Seed per run: the sim is deterministic, but each attempt should play out differently.
     const seed = (Math.random() * 0x7fffffff) | 0;
-    return m.mode === 'range'
-      ? Sim.withRange({ level: this.levelData, seed })
-      : new Sim({ level: this.levelData, mode: 'arena', difficulty: m.difficulty, seed });
+    const level = this.levelData;
+    const difficulty = this.difficulty.id;
+    if (m.kind === 'range') return Sim.withRange({ level, seed });
+    if (m.kind === 'arena') return new Sim({ level, mode: 'arena', difficulty, seed });
+    return new Sim({ level, mode: 'mission', difficulty, seed, mission: { def: m.mission!, roles: this.lobbyRoles(), startAt: this.startAt } });
   }
 
   // ---------------------------------------------------------------- frame
 
   private beforeFrame(dt: number): void {
     this.pads.poll();
+    this.loop.timeScale = this.state === 'playing' || this.state === 'results' ? this.sim.timeScale : 1;
     if (!this.sfx.running && [...this.pads.pads.values()].some((p) => p.anyJustPressed())) this.sfx.resume();
     if (this.state === 'lobby') this.updateLobby(dt);
     else if (this.state === 'results') this.updateResults();
@@ -201,10 +288,17 @@ export class App {
 
     this.handleAssistInput();
 
-    // Mode: any joined player cycles with LB/RB (Q/E on keyboard).
+    // Mode: LB/RB (Q/E). Difficulty: LT/RT (Z/X). Own role: D-pad up/down (arrow keys).
     for (const s of humans) {
       const dir = s.source.cyclePressed();
-      if (dir) this.missionIndex = (this.missionIndex + dir + MISSIONS.length) % MISSIONS.length;
+      if (dir) {
+        this.modeIndex = (this.modeIndex + dir + MODES.length) % MODES.length;
+        this.useLevel(this.mode.level);
+      }
+      const d = s.source.difficultyPressed();
+      if (d) this.diffIndex = Math.max(0, Math.min(DIFFICULTY_ORDER.length - 1, this.diffIndex + d));
+      const r = s.source.rolePressed();
+      if (r) this.cycleRole(s.index, r);
     }
 
     // Leave: View / Back / − (Backspace on keyboard). A disconnected pad frees its slot in the lobby.
@@ -218,7 +312,9 @@ export class App {
     const signature =
       this.slots.slots.map((s) => (s ? `${s.source.kind}:${s.source.label}:${s.settings.aimAssistLevel}` : '-')).join('|') +
       this.sfx.running +
-      this.missionIndex +
+      this.modeIndex +
+      this.diffIndex +
+      [...this.lobbyRoles()].map(([s, r]) => `${s}${r}`).join() +
       (first?.source.kind ?? '');
     if (signature !== this.lobbySignature) {
       this.lobbySignature = signature;
@@ -231,12 +327,24 @@ export class App {
         first ? startGlyph(first.source) : 'Start',
         this.sfx.running,
         {
-          name: this.mission.name,
-          detail: this.mission.detail,
+          name: this.mode.name,
+          detail: this.mode.kind === 'range' ? this.mode.detail : `${this.mode.detail} ${DIFFICULTY_DETAIL[this.difficulty.id]}`,
           prev: pad ? glyph(pad.profile.kind, Btn.LB) : 'Q',
           next: pad ? glyph(pad.profile.kind, Btn.RB) : 'E',
+          stars: this.mode.mission ? this.progress.starText(this.mode.id) : '',
+          difficulty:
+            this.mode.kind === 'range'
+              ? null
+              : {
+                  name: this.difficulty.name,
+                  prev: pad ? glyph(pad.profile.kind, Btn.LT) : 'Z',
+                  next: pad ? glyph(pad.profile.kind, Btn.RT) : 'X',
+                  ff: this.difficulty.friendlyFire,
+                },
         },
+        this.lobbyRoleCards(),
       );
+
     }
   }
 
@@ -254,8 +362,12 @@ export class App {
 
   private renderLobbyBackdrop(): void {
     const t = this.lobbyTime * 0.08;
-    this.lobbyCamera.position.set(Math.sin(t) * 38, 18, Math.cos(t) * 38);
-    this.lobbyCamera.lookAt(0, 0, 0);
+    const [minX, minZ, maxX, maxZ] = this.levelSpec.bounds;
+    const cx = (minX + maxX) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const r = Math.max(maxX - minX, maxZ - minZ) * 0.62;
+    this.lobbyCamera.position.set(cx + Math.sin(t) * r, r * 0.45, cz + Math.cos(t) * r);
+    this.lobbyCamera.lookAt(cx, 0, cz);
     this.lobbyCamera.aspect = this.renderer.aspect;
     this.lobbyCamera.updateProjectionMatrix();
     this.renderer.gl.setViewport(0, 0, this.renderer.canvas.clientWidth, this.renderer.canvas.clientHeight);
@@ -264,7 +376,10 @@ export class App {
 
   // ---------------------------------------------------------------- in game
 
-  private startMission(): void {
+  private startMission(fromCheckpoint = false): void {
+    this.startAt = fromCheckpoint ? this.retryCheckpoint : 0;
+    this.useLevel(this.mode.level);
+    this.radio = [];
     this.removePlayers();
     this.sim.dispose();
     this.sim = this.createSim();
@@ -272,7 +387,7 @@ export class App {
     this.endTimer = -1;
     for (const slot of this.slots.active) {
       const spawn = this.levelData.playerSpawns[slot.index]!;
-      this.sim.addPlayer(slot.index, spawn, 0);
+      this.sim.addPlayer(slot.index, spawn, this.levelData.markers[`spawn_${slot.index + 1}`]?.yaw ?? 0);
       this.view.addPlayer(slot.index, slot.color);
     }
     this.view.warmup();
@@ -300,8 +415,8 @@ export class App {
     const lost = this.slots.disconnected;
 
     if (this.state === 'playing') {
-      const arena = this.sim.arena;
-      if (arena && (arena.phase === 'won' || arena.phase === 'failed')) {
+      const phase = this.sim.arena?.phase ?? this.sim.run?.phase;
+      if (phase === 'won' || phase === 'failed') {
         if (this.endTimer < 0) this.endTimer = RESULTS_DELAY;
         this.endTimer -= dt;
         if (this.endTimer <= 0) {
@@ -330,6 +445,7 @@ export class App {
             'Or press any button on another controller to take over.',
           ]
         : [
+            ...(this.sim.run ? [`<b>${this.mode.name}</b> · ${this.difficulty.name}`] : []),
             '<b>Start</b> / <b>Menu</b> / <b>+</b> to resume',
             '<b>View</b> / <b>Back</b> / <b>−</b> to leave the mission',
             '<span style="opacity:.75">RT fire · LT aim · X reload · hold X revive / ammo · Y swap · RB frag · D-pad ▲ ping · RS melee · LS sprint</span>',
@@ -349,11 +465,6 @@ export class App {
   }
 
   private showResults(): void {
-    const arena = this.sim.arena!;
-    const won = arena.phase === 'won';
-    const t = Math.round(arena.time);
-    const time = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-    const summary = `${this.mission.name} · ${won ? `all ${arena.total} waves` : `reached wave ${arena.wave} of ${arena.total}`} · ${time}`;
     const rows = [...this.sim.players.values()].map((p) => ({
       color: PLAYER_COLORS[p.slot]!,
       name: `P${p.slot + 1}`,
@@ -365,23 +476,48 @@ export class App {
     }));
     const first = this.slots.active.find((s) => s.source.kind !== 'bot')?.source;
     const pad = first instanceof PadSource ? first.pad : null;
-    const retry = pad ? glyph(pad.profile.kind, Btn.South) : 'Enter';
+    const a = pad ? glyph(pad.profile.kind, Btn.South) : 'Enter';
+    const y = pad ? glyph(pad.profile.kind, Btn.North) : 'R';
     const back = first ? leaveGlyph(first) : 'Backspace';
-    this.results.render(won, summary, rows, `<b>${retry}</b> play again · <b>${back}</b> back to the lobby · <b>LB</b>/<b>RB</b> change mode first`);
+    const diff = this.difficulty.name;
+
+    const run = this.sim.run;
+    if (run) {
+      const won = run.phase === 'won';
+      const id = this.mode.id;
+      let stars = '';
+      let summary = `${this.mode.name} · ${diff} · ${formatTime(run.time)} (par ${formatTime(run.def.parTime)})`;
+      if (won) {
+        const prevBest = this.progress.best(id);
+        // A run started from a checkpoint doesn't count for times.
+        const fresh = this.startAt === 0 ? this.progress.clear(id, this.difficulty.id, run.time) : false;
+        stars = this.progress.starText(id);
+        if (fresh) summary += ` · new star for ${diff}!`;
+        else if (this.startAt === 0 && prevBest !== undefined && run.time < prevBest) summary += ' · new best time!';
+        if (this.startAt > 0) summary += ' · from checkpoint (no star)';
+      }
+      this.retryCheckpoint = won ? 0 : run.checkpoint;
+      const hints = won
+        ? `<b>${a}</b> play again · <b>${back}</b> back to the lobby`
+        : this.retryCheckpoint > 0
+          ? `<b>${a}</b> retry from checkpoint · <b>${y}</b> restart the mission · <b>${back}</b> back to the lobby`
+          : `<b>${a}</b> try again · <b>${back}</b> back to the lobby`;
+      this.results.render({ title: won ? 'MISSION COMPLETE' : 'MISSION FAILED', won, summary, reason: won ? undefined : run.failReason, stars, rows, hints });
+    } else {
+      const arena = this.sim.arena!;
+      const won = arena.phase === 'won';
+      this.retryCheckpoint = 0;
+      const summary = `Arena · ${diff} · ${won ? `all ${arena.total} waves` : `reached wave ${arena.wave} of ${arena.total}`} · ${formatTime(arena.time)}`;
+      this.results.render({ title: won ? 'ARENA CLEARED' : 'MISSION FAILED', won, summary, rows, hints: `<b>${a}</b> play again · <b>${back}</b> back to the lobby` });
+    }
     this.setState('results');
   }
 
   private updateResults(): void {
     const sources = this.slots.active.map((s) => s.source);
-    for (const s of sources) {
-      const dir = s.cyclePressed();
-      if (dir) {
-        this.missionIndex = (this.missionIndex + dir + MISSIONS.length) % MISSIONS.length;
-        this.lobbySignature = '';
-      }
-    }
     if (sources.some((s) => s.backPressed())) this.endMission();
-    else if (sources.some((s) => s.confirmPressed())) this.startMission();
+    else if (sources.some((s) => s.confirmPressed())) this.startMission(this.retryCheckpoint > 0);
+    else if (this.retryCheckpoint > 0 && sources.some((s) => s.altPressed())) this.startMission(false);
   }
 
   private updateHud(dt: number): void {
@@ -404,7 +540,7 @@ export class App {
         pos: { x: m.pos.x, z: m.pos.z },
         yaw: m.yaw,
         life:
-          this.sim.mode === 'arena'
+          this.sim.mode !== 'range'
             ? {
                 hp: h.hp / HEALTH.max,
                 state: h.state,
@@ -412,11 +548,14 @@ export class App {
                 revive: h.revive,
                 reviver: h.reviver >= 0 ? `P${h.reviver + 1}` : null,
                 spectating: h.state === 'dead' ? this.spectating(p) : null,
+                returns: this.sim.run ? 'NEXT OBJECTIVE' : 'NEXT WAVE',
               }
             : null,
         interact: this.interactPrompt(p, s.source),
         markers: this.markersFor(p),
         mission: this.missionLine(),
+        objective: this.objectiveFor(p, s.source),
+        radio: this.radio.find((r) => r.slot === undefined || r.slot === s.index)?.text ?? null,
         weapon: {
           name: w.def.name,
           mag: w.mag.mag,
@@ -439,6 +578,39 @@ export class App {
       });
     }
     this.hud.update(players, dt);
+    for (const r of this.radio) r.left -= dt;
+    this.radio = this.radio.filter((r) => r.left > 0);
+  }
+
+  /** Lobby cards: each player's role and how to change it. */
+  private lobbyRoleCards() {
+    const def = this.mode.mission;
+    if (!def) return [];
+    const roles = this.lobbyRoles();
+    const all = [...def.roles.core, ...def.roles.extra];
+    return this.slots.slots.map((slot) => {
+      const ids = slot ? roles.get(slot.index) : undefined;
+      if (!slot || !ids) return null;
+      const defs = ids.map((id) => all.find((r) => r.id === id)!);
+      const hint = roles.size < 2 ? 'Solo: you take every role' : slot.source.kind === 'bot' ? '' : slot.source.kind === 'pad' ? 'D-pad ▲▼ to change' : '↑ ↓ to change';
+      return { name: defs.map((r) => r.name).join(' + '), brief: defs.length === 1 ? defs[0]!.brief : '', hint };
+    });
+  }
+
+  /** Replace {fire} {ads} {interact} {ping} with this player's button names. */
+  private glyphs(text: string, src: InputSource): string {
+    const pad = src instanceof PadSource ? src.pad : null;
+    const keys: Record<string, string> = pad
+      ? { fire: glyph(pad.profile.kind, Btn.RT), ads: glyph(pad.profile.kind, Btn.LT), interact: glyph(pad.profile.kind, Btn.West), ping: 'D-pad ▲' }
+      : { fire: 'Left mouse', ads: 'Right mouse', interact: 'F', ping: 'Q' };
+    return escHtml(text).replace(/\{(\w+)\}/g, (m, k: string) => (keys[k] ? `<b>${keys[k]}</b>` : m));
+  }
+
+  private objectiveFor(p: SimPlayer, src: InputSource): string | null {
+    const run = this.sim.run;
+    if (!run || run.phase !== 'running') return null;
+    const text = run.textFor(run.roles.get(p.slot) ?? []);
+    return text ? this.glyphs(text, src) : null;
   }
 
   private spectating(p: SimPlayer): string | null {
@@ -449,7 +621,7 @@ export class App {
 
   private interactPrompt(p: SimPlayer, src: InputSource): HudPlayer['interact'] {
     const it = p.interact;
-    if (!it) return null;
+    if (!it) return p.prompt ? { html: this.glyphs(p.prompt, src), progress: 0 } : null;
     const key = src instanceof PadSource && src.pad ? glyph(src.pad.profile.kind, Btn.West) : 'F';
     const what = it.kind === 'revive' ? `revive P${it.target + 1}` : 'ammo';
     return { html: `Hold <b>${key}</b> to ${what}`, progress: it.progress };
@@ -475,7 +647,24 @@ export class App {
         add({ x: s.pos.x, y: s.pos.y + s.eyeHeight + 0.55, z: s.pos.z }, 'teammate', color, `P${q.slot + 1}`, false);
       }
     }
-    if (this.sim.mode === 'arena' && p.weapons.needsAmmo() && p.health.state === 'up') {
+    const run = this.sim.run;
+    const o = run?.phase === 'running' ? run.current : null;
+    const myRoles = run?.roles.get(p.slot) ?? [];
+    for (const m of o?.markers ?? []) {
+      if (m.roles && !m.roles.some((r) => myRoles.includes(r))) continue;
+      let pos: { x: number; y: number; z: number } | null = null;
+      if (typeof m.at === 'function') {
+        const at = m.at(this.sim.missionCtx);
+        pos = at ? { x: at.x, y: at.y + 1.2, z: at.z } : null;
+      } else {
+        const v = this.levelData.volumes[m.at];
+        const mk = this.levelData.markers[m.at];
+        pos = v ? { x: v.pos.x, y: v.pos.y - v.half.y + 1.2, z: v.pos.z } : mk ? { ...mk.pos, y: mk.pos.y + 1.2 } : null;
+      }
+      if (pos) add(pos, 'objective', '#ffd54a', `${m.label} · ${dist(pos)}`, true);
+    }
+    if (this.sim.mode !== 'range' && p.weapons.needsAmmo() && p.health.state === 'up') {
+
       for (const c of this.levelData.ammoCrates) {
         if (Math.hypot(c.x - me.x, c.z - me.z) < 16) add({ x: c.x, y: c.y + 0.9, z: c.z }, 'ammo', '#e8c547', 'AMMO', false);
       }
@@ -484,6 +673,14 @@ export class App {
   }
 
   private missionLine(): string | null {
+    const run = this.sim.run;
+    if (run) {
+      if (run.phase === 'won') return 'MISSION COMPLETE';
+      if (run.phase === 'failed') return 'MISSION FAILED';
+      const n = run.objectives.filter((o) => (o.minPlayers ?? 1) <= this.sim.players.size).length;
+      const i = run.objectives.slice(0, run.index + 1).filter((o) => (o.minPlayers ?? 1) <= this.sim.players.size).length;
+      return `${this.mode.name.toUpperCase()} · ${i}/${n} · ${formatTime(run.time)}`;
+    }
     const a = this.sim.arena;
     if (!a) return 'PRACTICE RANGE';
     switch (a.phase) {
@@ -542,6 +739,29 @@ export class App {
         break;
       case 'wave':
         this.sfx.wave(e.phase === 'cleared');
+        break;
+      case 'message':
+        this.radio.unshift({ text: e.text, left: e.seconds, slot: e.slot });
+        break;
+      case 'objective':
+        if (e.phase === 'complete') this.sfx.wave(true);
+        break;
+      case 'door': {
+        this.view.openDoor(e.id);
+        const near = this.nearestPlayer(e.pos);
+        this.sfx.explosion(this.panFor(near.slot), 0.6);
+        for (const p of this.sim.players.values()) {
+          const s = p.motor.state.pos;
+          const strength = Math.max(0, 1 - Math.hypot(s.x - e.pos.x, s.z - e.pos.z) / 12);
+          if (strength > 0) this.rumble(p.slot, strength, strength * 0.6, 250);
+        }
+        break;
+      }
+      case 'hostageHit':
+        if (e.by >= 0) this.radio.unshift({ text: e.killed ? 'You killed a hostage!' : 'Check your fire! You hit a hostage!', left: 2.5, slot: e.by });
+        break;
+      case 'missionEnd':
+        this.sfx.wave(e.won);
         break;
       case 'dryFire':
         this.sfx.click(this.panFor(e.slot));
@@ -610,7 +830,8 @@ export class App {
     f.add(opts, 'fov', 60, 110, 1).name('FOV (16:9 horiz.)').onChange((v: number) => (this.view.fov = v));
     f.add(opts, 'safeArea', 0, 0.1, 0.005).name('TV safe area').onChange((v: number) => (this.hud.safeArea = v));
     f.add({ addBot: () => this.state === 'lobby' && this.addBot() }, 'addBot').name('Add bot (lobby only)');
-    const g = this.debug.gui.addFolder('Arena');
+    const g = this.debug.gui.addFolder('Missions');
+    g.add({ skip: () => this.sim.run?.current && (this.sim.run.current.complete = () => true) }, 'skip').name('Complete current objective');
     g.add({ god: () => this.sim.players.forEach((p) => (p.health.grace = 1e9)) }, 'god').name('Players invulnerable (this run)');
     g.add({ skip: () => this.sim.enemies.forEach((e) => e.damage(1e6, -1, e.pos) && this.sim.squad.remove(e.id, e.squadId)) }, 'skip').name('Kill all enemies');
   }
@@ -623,3 +844,7 @@ function startGlyph(src: InputSource): string {
 function leaveGlyph(src: Slot['source']): string {
   return src instanceof PadSource && src.pad ? glyph(src.pad.profile.kind, Btn.Back) : 'Backspace';
 }
+function escHtml(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}
+

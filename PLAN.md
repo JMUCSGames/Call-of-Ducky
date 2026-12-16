@@ -465,7 +465,9 @@ physical listener is a compromise:
 | 7 | Deployment | **Frontend: GitHub Pages via Actions. Backend: GHCR images built on GitHub Releases; the host polls and pulls** | §10.1, M7 |
 | 8 | Enemy AI structure (M3) | **State machine (patrol → investigate → engage → flank → retreat) + squad coordinator tokens** instead of a behavior tree library: easier to read and test at this size. Revisit if mission scripting needs more behaviors | §5, `src/game/ai/` |
 | 9 | Test mode before missions (M3) | **Arena**: 5 waves on the greybox, Recruit/Veteran/Hardmode, plus the practice range, picked in the lobby | M3, README |
+| 10 | Mission levels (M4) | **Laid out in TypeScript (`LevelSpec`: boxes, markers, trigger volumes, doors) for now.** The glTF-extras loader exists and is tested, so Blender levels can replace them without script changes | §6, §8, `src/world/` |
+| 11 | Breach timing and failure (M4) | **Presses within 0.6 s count as together. An early breach in Two Doors fails on Veteran/Hardmode and resets with a warning on Recruit.** Stations nobody holds (Window at 2–3P) don't count | §6 |
 
 ### Still open
-- Nothing blocking. M0, M1 and M2 are done; M3 (enemies) is in review. M3 perf: 4P mid-wave holds 60 fps in a production build (AI costs about 0.1–0.2 ms per tick). M1 perf check on the reference MacBook Pro (M4) → 1080p TV: **4P holds 60 fps** with the current 3–4P preset (shadows on, render scale 0.85).
+- Nothing blocking. M0–M3 are done; M4 (missions) is in review: the mission framework, Proving Ground and Two Doors are playable at 1–4P, but still need a real 2P and 4P playtest with controllers. M3 perf: 4P mid-wave holds 60 fps in a production build (AI costs about 0.1–0.2 ms per tick). M1 perf check on the reference MacBook Pro (M4) → 1080p TV: **4P holds 60 fps** with the current 3–4P preset (shadows on, render scale 0.85).
 - Backend host: where will it run (home server, a VPS)? Not needed until M7.

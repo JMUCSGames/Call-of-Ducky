@@ -33,8 +33,20 @@ graph, sim tick, draw calls, internal resolution and live render settings.
   single shot (sniper or pump shotgun). **Y** cycles through them. The HUD lists all three with their ammo.
 - **Aim assist (controllers):** each player sets their own in the lobby or pause menu with **D-pad ◀ ▶**:
   Off, Low, Standard (default), High, Max.
-- **Modes (lobby, LB / RB or Q / E):** **Arena** on Recruit, Veteran or Hardmode: survive 5 waves of enemies together.
-  Hardmode has accurate enemies, a short bleed-out and friendly fire on. **Practice Range**: targets, unlimited ammo, no enemies.
+- **Lobby:** **LB / RB** (Q / E) picks the mode, **LT / RT** (Z / X) the difficulty: Recruit, Veteran or Hardmode
+  (accurate enemies, short bleed-out, friendly fire on). Each player picks their own **role** with **D-pad ▲ ▼** (↑ ↓);
+  picking a role someone else has swaps you. Solo, you hold every core role.
+- **Missions:**
+  - **Proving Ground** (tutorial): shooting, then shielded targets that only take damage once someone pings them,
+    a revive drill (2P+), a two-person door breach (both press **X** within about half a second), then a live-fire yard.
+  - **Two Doors** (hostage rescue): clear the courtyard, stack on the south and east doors (plus the west window at 4P)
+    and breach together. On Veteran and Hardmode an early breach gets the hostages executed; Recruit lets you reset.
+    Free the hostages (**X** next to them), then lead them to the truck at the gate. They follow the nearest player,
+    and anyone's bullets can hit them.
+  - Your objective is in your player tag, with yellow markers in the world. Failing after a checkpoint lets you retry
+    from it (**A**) or restart (**Y**). Each difficulty cleared earns a star (saved in the browser).
+  - Players who bleed out come back when the team completes the next objective.
+- **Arena:** survive 5 waves together. **Practice Range:** targets, unlimited ammo, no enemies.
 - **Health (Arena):** health comes back after 4 seconds without being hit. Red screen edges show low health; red arcs
   around the crosshair point at whoever is shooting you.
 - **Downed and revive:** at 0 HP you go down: you crawl with your pistol while a bleed-out timer runs. A teammate holds
@@ -54,5 +66,12 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 - `?debug`: performance overlay and live settings (split orientation, FOV, TV safe area).
 - `?debug=pads`: controller test page: detected profile, raw vs. mapped input, dead zones, rumble test (press Y).
 - `?bots=N`: adds N wandering placeholder players, to test 3–4 player split-screen with fewer controllers.
-- `?mode=recruit|veteran|hardmode|range`: preselects the lobby mode.
-- `?debug` also has an **Arena** folder: make players invulnerable for this run, or kill all enemies.
+- `?mode=proving-ground|two-doors|arena|range` and `?difficulty=recruit|veteran|hardmode` preselect the lobby.
+- `?debug` also has a **Missions** folder: complete the current objective, make players invulnerable, or kill all enemies.
+
+### Building levels in Blender
+
+Missions are currently laid out in code (`src/content/missions/`), but `src/world/gltfLevel.ts` loads glTF levels
+exported from Blender (with "Custom Properties" on). Name objects `spawn_1`..`spawn_4`, `trigger:<name>` (cube empties),
+`marker:<name>`, `door:<id>`, `enemy_spawn*` and `ammo*`; give detail meshes a `nocollide` custom property. The table at
+the top of that file has the full list.

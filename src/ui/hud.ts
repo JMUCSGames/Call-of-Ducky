@@ -8,7 +8,7 @@ export interface HudMarker {
   x: number;
   y: number;
   behind: boolean;
-  kind: 'enemy' | 'location' | 'teammate' | 'downed' | 'ammo';
+  kind: 'enemy' | 'location' | 'teammate' | 'downed' | 'ammo' | 'objective';
   color: string;
   label: string;
   /** Keep it on screen (pinned to the edge with an arrow) when it's off-screen. */
@@ -34,12 +34,18 @@ export interface HudPlayer {
     reviver: string | null;
     /** Name of the teammate being watched while dead. */
     spectating: string | null;
+    /** When a player who bled out comes back ("NEXT WAVE"). */
+    returns: string;
   } | null;
   /** Hold-to-use prompt (HTML) and progress 0..1. */
   interact: { html: string; progress: number } | null;
   markers: HudMarker[];
-  /** Top-center mission line (waves), or null. */
+  /** Small caps mission line under the health bar (waves, mission clock), or null. */
   mission: string | null;
+  /** Current objective for this player (HTML: glyphs in <b>), or null. */
+  objective: string | null;
+  /** Radio line across the top of the view, or null. */
+  radio: string | null;
   /** Centered banner text (e.g. "Controller disconnected"), or null. */
   banner: string | null;
   weapon: {
@@ -84,6 +90,8 @@ interface ViewEls {
   interactText: HTMLDivElement;
   status: HTMLDivElement;
   mission: HTMLDivElement;
+  objective: HTMLDivElement;
+  radio: HTMLDivElement;
   /** Recent hits: where from (world x/z) and how long left to show. */
   hurts: { x: number; z: number; left: number }[];
   hurtFlash: number;
@@ -153,6 +161,17 @@ export class Hud {
       e.hit.style.opacity = e.hitLeft > 0 ? '1' : '0';
       setText(e.mission, p.mission ?? '');
       e.mission.style.display = p.mission ? 'block' : 'none';
+      const obj = p.objective ?? '';
+      if (e.objective.innerHTML !== obj) {
+        e.objective.innerHTML = obj;
+        // Restart the "new objective" flash.
+        e.objective.classList.remove('new');
+        void e.objective.offsetWidth;
+        if (obj) e.objective.classList.add('new');
+      }
+      e.objective.style.display = obj ? 'block' : 'none';
+      setText(e.radio, p.radio ?? '');
+      e.radio.style.display = p.radio ? 'block' : 'none';
       this.updateLife(e, p, dt);
       this.updateMarkers(e, p.markers);
       e.interact.style.display = p.interact ? 'block' : 'none';
@@ -225,7 +244,7 @@ export class Hud {
         ? `<b>${life.reviver}</b> is reviving you<div class="bar" style="--p:${life.revive.toFixed(3)}"></div>`
         : `DOWNED · ${Math.ceil(life.bleed)}s<small>Crawl to cover · a teammate can revive you</small>`;
     } else if (life?.state === 'dead') {
-      status = `OUT UNTIL NEXT WAVE${life.spectating ? `<small>Watching ${life.spectating}</small>` : ''}`;
+      status = `OUT UNTIL ${life.spectating ? `<small>Watching ${life.spectating}</small>` : ''}`;
     }
     if (e.status.innerHTML !== status) e.status.innerHTML = status;
     e.status.style.display = status ? 'block' : 'none';
@@ -304,12 +323,14 @@ export class Hud {
     interact.append(interactText, div('bar'));
     const status = div('hud-status');
     const mission = div('hud-mission');
-    tag.append(document.createElement('span'), health, mission);
-    root.append(vignette, scope, markers, dmg, tag, cross, hit, prompt, interact, status, banner, ammo);
+    const objective = div('hud-objective');
+    const radio = div('hud-radio');
+    tag.append(document.createElement('span'), health, mission, objective);
+    root.append(vignette, scope, markers, dmg, tag, radio, cross, hit, prompt, interact, status, banner, ammo);
     this.root.append(root);
     return {
       root, tag, banner, cross, hit, scope, ammo, weaponName, count, frags, inv, reloadBar, prompt, hitLeft: 0,
-      vignette, health, dmg, markers, interact, interactText, status, mission, hurts: [], hurtFlash: 0,
+      vignette, health, dmg, markers, interact, interactText, status, mission, objective, radio, hurts: [], hurtFlash: 0,
     };
   }
 }

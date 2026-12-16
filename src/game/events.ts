@@ -27,4 +27,11 @@ export type SimEvent =
   | { type: 'ping'; slot: number; kind: 'enemy' | 'location'; pos: Vec3 }
   | { type: 'resupply'; slot: number }
   | { type: 'wave'; wave: number; total: number; phase: 'incoming' | 'cleared' }
-  | { type: 'missionEnd'; won: boolean };
+  | { type: 'missionEnd'; won: boolean; reason?: string }
+  /** A mission objective started or was completed. */
+  | { type: 'objective'; index: number; id: string; phase: 'start' | 'complete' }
+  /** Radio line / instruction. `slot` set: only that player sees it. */
+  | { type: 'message'; text: string; seconds: number; slot?: number }
+  | { type: 'door'; id: string; pos: Vec3 }
+  | { type: 'hostageHit'; id: number; by: number; killed: boolean }
+  | { type: 'slowMo'; seconds: number; scale: number };
