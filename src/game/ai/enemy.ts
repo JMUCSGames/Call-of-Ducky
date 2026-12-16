@@ -66,6 +66,10 @@ export class Enemy {
   deadFor = 0;
   state: EnemyState = 'patrol';
   home: Vec3;
+  /** Script tag (missions spawn and check enemies by tag). */
+  tag = '';
+  /** Holds its post: turns and shoots but never moves (hostage guards). */
+  anchored = false;
 
   // What it knows.
   target = -1;
@@ -299,7 +303,7 @@ export class Enemy {
       this.throwGrenade(ctx, this.lastKnown);
       return true;
     }
-    if (!this.def.heavy && this.sinceSeen > 5 && ctx.squad.tryFlank(this.squadId, this.id)) {
+    if (!this.def.heavy && !this.anchored && this.sinceSeen > 5 && ctx.squad.tryFlank(this.squadId, this.id)) {
       this.flankGoal = this.flankPoint(ctx, this.lastKnown);
       if (this.flankGoal) {
         this.setState('flank');
@@ -328,6 +332,7 @@ export class Enemy {
   /** Returns the world-space move direction (length = stick amount). */
   private behave(dt: number, ctx: AiContext, tgt: AiTarget | undefined): Vec3 | null {
     this.crouch = false;
+    if (this.anchored) return null;
     switch (this.state) {
       case 'patrol':
         return this.patrol(dt, ctx);

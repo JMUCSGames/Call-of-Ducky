@@ -412,6 +412,13 @@ body {
   transform: none;
   background: #e8c547;
 }
+.hud-marker.objective .icon {
+  width: 1em;
+  height: 1em;
+  border: 3px solid #ffd54a;
+  background: rgba(255, 213, 74, 0.25);
+}
+.hud-marker.objective .label { color: #ffd54a; font-weight: 800; }
 .hud-marker .arrow {
   display: none;
   position: absolute;
@@ -459,3 +466,48 @@ body {
 .results td:first-child { font-weight: 800; }
 .results .won { color: #9fd36b; }
 .results .failed { color: #ff8a80; }
+
+/* ---- M4: missions ---- */
+.hud-tag .hud-objective {
+  margin-top: 0.35em;
+  max-width: 26vw;
+  padding: 0.25em 0.5em;
+  border-left: 3px solid #ffd54a;
+  background: rgba(0, 0, 0, 0.45);
+  font-size: 0.95em;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: normal;
+}
+.hud-tag .hud-objective b {
+  padding: 0 0.3em;
+  border-radius: 0.25em;
+  background: #e8eef2;
+  color: #111;
+}
+.hud-tag .hud-objective.new { animation: objective-new 1.6s ease-out; }
+@keyframes objective-new {
+  0% { background: rgba(255, 213, 74, 0.75); color: #111; }
+  100% { background: rgba(0, 0, 0, 0.45); }
+}
+.hud-radio {
+  position: absolute;
+  left: 50%;
+  top: 14%;
+  max-width: 70%;
+  transform: translateX(-50%);
+  padding: 0.3em 0.8em;
+  background: rgba(10, 16, 20, 0.7);
+  border-bottom: 2px solid #ffd54a;
+  font-size: clamp(13px, 1.9vh, 26px);
+  font-weight: 700;
+  text-align: center;
+}
+.lobby .mode .stars { color: #ffd54a; letter-spacing: 0.15em; margin-left: 0.5em; }
+.lobby .mode .diff { display: block; margin-top: 0.3em; font-size: 0.8em; }
+.lobby .mode .diff b { margin: 0 0.3em; }
+.lobby .mode .diff .ff { color: #ff7a6b; font-weight: 800; }
+.lobby .slot .role { margin-top: 0.5em; font-weight: 700; color: var(--c); }
+.lobby .slot .role small { display: block; font-weight: 400; color: #cfd8dc; font-size: 0.75em; }
+.results .stars { color: #ffd54a; font-size: 2em; letter-spacing: 0.2em; }
+.results .reason { color: #ffb4a8; font-weight: 700; }

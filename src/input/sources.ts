@@ -22,6 +22,12 @@ export interface InputSource {
   backPressed(): boolean;
   /** Menu left/right this frame (LB/RB, or Q/E): -1, 0 or 1. */
   cyclePressed(): number;
+  /** Lobby difficulty (LT/RT, or Z/X): -1, 0 or 1. */
+  difficultyPressed(): number;
+  /** Lobby role (D-pad up/down, or arrow keys): -1, 0 or 1. */
+  rolePressed(): number;
+  /** Secondary menu action (Y, or R): restart from the beginning on the results screen. */
+  altPressed(): boolean;
 }
 
 /** Controller → command. The pad can be swapped on reconnect. */
@@ -92,6 +98,20 @@ export class PadSource implements InputSource {
     if (!this.pad) return 0;
     return this.pad.justPressed(Btn.RB) ? 1 : this.pad.justPressed(Btn.LB) ? -1 : 0;
   }
+
+  difficultyPressed(): number {
+    if (!this.pad) return 0;
+    return this.pad.justPressed(Btn.RT) ? 1 : this.pad.justPressed(Btn.LT) ? -1 : 0;
+  }
+
+  rolePressed(): number {
+    if (!this.pad) return 0;
+    return this.pad.justPressed(Btn.Down) ? 1 : this.pad.justPressed(Btn.Up) ? -1 : 0;
+  }
+
+  altPressed(): boolean {
+    return !!this.pad?.justPressed(Btn.North);
+  }
 }
 
 /**
@@ -105,13 +125,18 @@ export class KeyboardMouseSource implements InputSource {
   readonly connected = true;
   private readonly down = new Set<string>();
   private readonly justDown = new Set<string>();
+  /** Keys pressed since the last tick: a tap shorter than one tick still registers once. */
+  private readonly tapped = new Set<string>();
   private mouseDX = 0;
   private mouseDY = 0;
   private mouseButtons = 0;
 
   constructor(target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
-      if (!e.repeat) this.justDown.add(e.code);
+      if (!e.repeat) {
+        this.justDown.add(e.code);
+        this.tapped.add(e.code);
+      }
       this.down.add(e.code);
     });
     window.addEventListener('keyup', (e) => this.down.delete(e.code));
@@ -134,7 +159,7 @@ export class KeyboardMouseSource implements InputSource {
   }
 
   command(_dt: number, s: InputSettings): PlayerCommand {
-    const k = (code: string) => this.down.has(code);
+    const k = (code: string) => this.down.has(code) || this.tapped.has(code);
     let moveX = (k('KeyD') ? 1 : 0) - (k('KeyA') ? 1 : 0);
     let moveY = (k('KeyW') ? 1 : 0) - (k('KeyS') ? 1 : 0);
     const len = Math.hypot(moveX, moveY);
@@ -160,6 +185,7 @@ export class KeyboardMouseSource implements InputSource {
     const yawDelta = -this.mouseDX * s.mouseSensitivity;
     const pitchDelta = -this.mouseDY * s.mouseSensitivity * (s.invertY ? -1 : 1);
     this.mouseDX = this.mouseDY = 0;
+    this.tapped.clear();
 
     return { moveX, moveY, yawDelta, pitchDelta, actions, adsLook: s.adsLook, aimAssist: 0 };
   }
@@ -178,6 +204,18 @@ export class KeyboardMouseSource implements InputSource {
 
   cyclePressed(): number {
     return this.justDown.has('KeyE') ? 1 : this.justDown.has('KeyQ') ? -1 : 0;
+  }
+
+  difficultyPressed(): number {
+    return this.justDown.has('KeyX') ? 1 : this.justDown.has('KeyZ') ? -1 : 0;
+  }
+
+  rolePressed(): number {
+    return this.justDown.has('ArrowDown') ? 1 : this.justDown.has('ArrowUp') ? -1 : 0;
+  }
+
+  altPressed(): boolean {
+    return this.justDown.has('KeyR');
   }
 
   /** Lobby: Enter joins keyboard + mouse. */
@@ -224,5 +262,17 @@ export class BotSource implements InputSource {
 
   cyclePressed(): number {
     return 0;
+  }
+
+  difficultyPressed(): number {
+    return 0;
+  }
+
+  rolePressed(): number {
+    return 0;
+  }
+
+  altPressed(): boolean {
+    return false;
   }
 }

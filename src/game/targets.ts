@@ -19,6 +19,12 @@ export interface DummySpec {
   speed?: number;
   /** Armored: much more health, drawn darker. Stand-in for tougher enemies. */
   heavy?: boolean;
+  /** Stays down when killed (mission targets). */
+  noRespawn?: boolean;
+  /** Takes no damage unless someone has pinged it (Proving Ground marking drill). */
+  shielded?: boolean;
+  /** Script tag. */
+  tag?: string;
 }
 
 /**
@@ -65,6 +71,14 @@ export class Dummy {
     return !!this.spec.heavy;
   }
 
+  get shielded(): boolean {
+    return !!this.spec.shielded;
+  }
+
+  get tag(): string {
+    return this.spec.tag ?? '';
+  }
+
   get chest(): Vec3 {
     return { x: this.pos.x, y: this.pos.y + DUMMY.chestY, z: this.pos.z };
   }
@@ -77,7 +91,7 @@ export class Dummy {
     if (!this.alive) {
       this.down = Math.min(1, this.down + dt * 5);
       this.respawnIn -= dt;
-      if (this.respawnIn <= 0) {
+      if (this.respawnIn <= 0 && !this.spec.noRespawn) {
         this.alive = true;
         this.health = this.maxHealth;
         this.bodyCollider.setEnabled(true);
