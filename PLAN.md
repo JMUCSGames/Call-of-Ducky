@@ -463,7 +463,9 @@ physical listener is a compromise:
 | 5 | Target hardware | **14" MacBook Pro (2024, base M4) → 1080p TV**; macOS Chrome primary | §0, §3 perf + TV safe area, §4, §7, §11 |
 | 6 | Frame-rate floor | **2P: 60 fps. 3–4P: 60 target, 30 fps floor** | §3, M1 |
 | 7 | Deployment | **Frontend: GitHub Pages via Actions. Backend: GHCR images built on GitHub Releases; the host polls and pulls** | §10.1, M7 |
+| 8 | Enemy AI structure (M3) | **State machine (patrol → investigate → engage → flank → retreat) + squad coordinator tokens** instead of a behavior tree library: easier to read and test at this size. Revisit if mission scripting needs more behaviors | §5, `src/game/ai/` |
+| 9 | Test mode before missions (M3) | **Arena**: 5 waves on the greybox, Recruit/Veteran/Hardmode, plus the practice range, picked in the lobby | M3, README |
 
 ### Still open
-- Nothing blocking. M0 and M1 are done; M2 (shooting) is in progress. M1 perf check on the reference MacBook Pro (M4) → 1080p TV: **4P holds 60 fps** with the current 3–4P preset (shadows on, render scale 0.85).
+- Nothing blocking. M0, M1 and M2 are done; M3 (enemies) is in review. M3 perf: 4P mid-wave holds 60 fps in a production build (AI costs about 0.1–0.2 ms per tick). M1 perf check on the reference MacBook Pro (M4) → 1080p TV: **4P holds 60 fps** with the current 3–4P preset (shadows on, render scale 0.85).
 - Backend host: where will it run (home server, a VPS)? Not needed until M7.

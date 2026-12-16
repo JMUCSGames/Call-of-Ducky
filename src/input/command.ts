@@ -19,6 +19,8 @@ export const Act = {
   Gadget: 1 << 10,
   Tactical: 1 << 11,
   Lethal: 1 << 12,
+  /** Hold to revive or use (same button as reload on controllers). */
+  Interact: 1 << 13,
 } as const;
 
 export interface PlayerCommand {

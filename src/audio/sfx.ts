@@ -62,6 +62,39 @@ export class Sfx {
     this.tone({ pan, gain: 0.15, freq: 700, decay: 0.05, delay: 0.25 });
   }
 
+  /** Enemy gunfire: a duller crack, quieter with distance. */
+  enemyShot(gain: number, pan: number): void {
+    this.burst({ pan, gain: 0.45 * gain, freq: 1100, q: 1.1, decay: 0.08 });
+    this.thump({ pan, gain: 0.35 * gain, from: 150, to: 50, decay: 0.07 });
+  }
+
+  /** You got hit. */
+  hurt(pan: number): void {
+    this.thump({ pan, gain: 0.7, from: 110, to: 40, decay: 0.16 });
+    this.burst({ pan, gain: 0.25, freq: 600, q: 0.7, decay: 0.08 });
+  }
+
+  downed(pan: number): void {
+    this.tone({ pan, gain: 0.18, freq: 440, decay: 0.25 });
+    this.tone({ pan, gain: 0.18, freq: 330, decay: 0.35, delay: 0.2 });
+  }
+
+  revived(pan: number): void {
+    this.tone({ pan, gain: 0.16, freq: 660, decay: 0.12 });
+    this.tone({ pan, gain: 0.16, freq: 990, decay: 0.18, delay: 0.12 });
+  }
+
+  ping(pan: number, enemy: boolean): void {
+    this.tone({ pan, gain: 0.14, freq: enemy ? 1250 : 1750, decay: 0.09 });
+    if (enemy) this.tone({ pan, gain: 0.12, freq: 1250, decay: 0.09, delay: 0.11 });
+  }
+
+  /** Wave starting / cleared, played once for everyone. */
+  wave(cleared: boolean): void {
+    const notes = cleared ? [523, 659, 784] : [392, 392, 311];
+    notes.forEach((f, i) => this.tone({ pan: 0, gain: 0.14, freq: f, decay: 0.2, delay: i * 0.16 }));
+  }
+
   private out(pan: number): StereoPannerNode {
     const p = this.ctx.createStereoPanner();
     p.pan.value = Math.max(-1, Math.min(1, pan));

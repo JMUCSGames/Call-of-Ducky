@@ -33,8 +33,20 @@ graph, sim tick, draw calls, internal resolution and live render settings.
   single shot (sniper or pump shotgun). **Y** cycles through them. The HUD lists all three with their ammo.
 - **Aim assist (controllers):** each player sets their own in the lobby or pause menu with **D-pad ◀ ▶**:
   Off, Low, Standard (default), High, Max.
-- The greybox yard has practice targets (some moving). They drop when killed and pop back up after 3 seconds.
-  Darker targets with a gold band are armored (3× health). Reserve ammo is unlimited on the practice range.
+- **Modes (lobby, LB / RB or Q / E):** **Arena** on Recruit, Veteran or Hardmode: survive 5 waves of enemies together.
+  Hardmode has accurate enemies, a short bleed-out and friendly fire on. **Practice Range**: targets, unlimited ammo, no enemies.
+- **Health (Arena):** health comes back after 4 seconds without being hit. Red screen edges show low health; red arcs
+  around the crosshair point at whoever is shooting you.
+- **Downed and revive:** at 0 HP you go down: you crawl with your pistol while a bleed-out timer runs. A teammate holds
+  **X** next to you (F on keyboard) for 2.5 s to revive you. If the timer runs out you're out until the next wave and
+  watch a teammate. Everyone down at once = mission failed. Clearing a wave revives, respawns and restocks everyone.
+- **Ammo crate:** the crate with the yellow band behind the spawn. Hold **X** next to it to refill reserves and frags.
+- **Ping:** **D-pad ▲** (Q on keyboard) marks the enemy or spot you're aiming at, in every player's view. Ping it again
+  to remove it. Teammates show as name tags; downed teammates as a red cross pinned to the screen edge.
+- **Enemies:** riflemen (dark, red visor) fight from cover, flank and throw grenades; heavies (gold vest, 3× health)
+  walk at you firing. Enemies hear gunfire and call out what they see to their squad.
+- The practice range has targets (some moving). They drop when killed and pop back up after 3 seconds.
+  Darker targets with a gold band are armored (3× health).
 - **Hit feedback:** targets you hit get a health bar (only in your view) and flash white. Shots that miss kick up dust.
 
 ### Debug URLs
@@ -42,3 +54,5 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 - `?debug`: performance overlay and live settings (split orientation, FOV, TV safe area).
 - `?debug=pads`: controller test page: detected profile, raw vs. mapped input, dead zones, rumble test (press Y).
 - `?bots=N`: adds N wandering placeholder players, to test 3–4 player split-screen with fewer controllers.
+- `?mode=recruit|veteran|hardmode|range`: preselects the lobby mode.
+- `?debug` also has an **Arena** folder: make players invulnerable for this run, or kill all enemies.

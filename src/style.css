@@ -269,3 +269,193 @@ body {
   width: auto;
   filter: drop-shadow(0 0.6vh 1.2vh rgba(0, 0, 0, 0.5));
 }
+
+/* ---------- M3: health, damage direction, markers, revive ---------- */
+.hud-view { overflow: hidden; }
+.hud-tag .hud-health {
+  --hp: 1;
+  height: 5px;
+  margin-top: 0.35em;
+  min-width: 8em;
+  background: linear-gradient(to right, #e8eef2 calc(var(--hp) * 100%), rgba(255, 255, 255, 0.18) 0);
+}
+.hud-tag .hud-health.low {
+  background: linear-gradient(to right, #ff5a4e calc(var(--hp) * 100%), rgba(255, 255, 255, 0.18) 0);
+}
+.hud-vignette {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: radial-gradient(ellipse at center, transparent 45%, rgba(170, 0, 0, 0.55) 80%, rgba(110, 0, 0, 0.85) 100%);
+}
+/* Arcs on a ring around the crosshair, pointing at whoever hit you. */
+.hud-dmg .arc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(34vh, 34vw);
+  height: min(34vh, 34vw);
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 0.9vh solid transparent;
+  border-top-color: rgba(255, 45, 35, 0.9);
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.6));
+}
+.hud-tag .hud-mission {
+  margin-top: 0.4em;
+  font-size: 0.85em;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+.hud-interact {
+  --p: 0;
+  position: absolute;
+  left: 50%;
+  top: 66%;
+  transform: translateX(-50%);
+  padding: 0.35em 0.9em;
+  background: rgba(0, 0, 0, 0.55);
+  font-size: clamp(14px, 2vh, 28px);
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+.hud-interact b,
+.hud-status b {
+  padding: 0 0.3em;
+  border-radius: 0.25em;
+  background: #e8eef2;
+  color: #111;
+}
+.hud-interact .bar,
+.hud-status .bar {
+  height: 5px;
+  margin-top: 0.35em;
+  background: linear-gradient(to right, #9fd36b calc(var(--p) * 100%), rgba(255, 255, 255, 0.2) 0);
+}
+.hud-status {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  transform: translateX(-50%);
+  padding: 0.5em 1.2em;
+  background: rgba(10, 12, 16, 0.72);
+  font-size: clamp(16px, 2.6vh, 38px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-align: center;
+  white-space: nowrap;
+}
+.hud-status.downed { color: #ff8a80; }
+.hud-status small {
+  display: block;
+  margin-top: 0.3em;
+  font-size: 0.55em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: #e8eef2;
+  opacity: 0.85;
+}
+.hud-status .bar { --p: 0; }
+
+/* World markers. --c is the color of the player who pinged (or the teammate). */
+.hud-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: clamp(11px, 1.5vh, 22px);
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 2px #000, 0 0 3px #000;
+  white-space: nowrap;
+}
+.hud-marker .icon {
+  width: 1.1em;
+  height: 1.1em;
+  background: var(--c);
+  transform: rotate(45deg);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.7);
+}
+.hud-marker.enemy .icon {
+  background: #e8453c;
+  box-shadow: 0 0 0 3px var(--c), 0 0 0 5px rgba(0, 0, 0, 0.7);
+}
+.hud-marker.teammate .icon {
+  width: 0.8em;
+  height: 0.8em;
+  border-radius: 50%;
+  transform: none;
+}
+.hud-marker.teammate { opacity: 0.85; font-size: clamp(10px, 1.3vh, 18px); }
+.hud-marker.downed .icon {
+  width: 1.4em;
+  height: 1.4em;
+  transform: none;
+  border-radius: 0.3em;
+  background: #e8453c;
+  animation: hud-pulse 0.8s ease-in-out infinite alternate;
+}
+.hud-marker.downed .icon::after {
+  content: '+';
+  display: block;
+  font-size: 1.3em;
+  line-height: 1.05em;
+  text-align: center;
+  color: #fff;
+}
+.hud-marker.ammo .icon {
+  width: 1.3em;
+  height: 0.8em;
+  transform: none;
+  background: #e8c547;
+}
+.hud-marker .arrow {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.6em;
+  height: 0;
+  margin-left: -1.3em;
+}
+.hud-marker.off .arrow { display: block; }
+.hud-marker.off .arrow::after {
+  content: '';
+  position: absolute;
+  right: -0.5em;
+  top: -0.45em;
+  border: 0.45em solid transparent;
+  border-left: 0.6em solid #fff;
+}
+@keyframes hud-pulse {
+  from { transform: scale(0.9); }
+  to { transform: scale(1.15); }
+}
+
+/* Lobby mode picker and results. */
+.lobby .mode {
+  font-size: clamp(16px, 2.6vh, 36px);
+}
+.lobby .mode span {
+  display: inline-block;
+  min-width: 10em;
+  font-weight: 800;
+  color: #ffd166;
+}
+.lobby .mode small { display: block; font-size: 0.6em; opacity: 0.7; }
+.results table {
+  border-collapse: collapse;
+  font-size: clamp(14px, 2.2vh, 30px);
+}
+.results th,
+.results td {
+  padding: 0.3em 1em;
+  text-align: center;
+}
+.results th { opacity: 0.7; font-weight: 600; }
+.results td:first-child { font-weight: 800; }
+.results .won { color: #9fd36b; }
+.results .failed { color: #ff8a80; }

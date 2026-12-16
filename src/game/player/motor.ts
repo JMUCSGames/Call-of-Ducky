@@ -18,6 +18,10 @@ export const MOVE = {
   maxSlopeDeg: 50,
   /** Seconds to move between stand and crouch eye heights. */
   crouchTime: 0.15,
+  // Downed: crawling, eye near the ground.
+  downedEye: 0.55,
+  crawlSpeed: 1.1,
+  headRadius: 0.17,
 } as const;
 
 const PITCH_LIMIT = (89 * Math.PI) / 180;
@@ -57,11 +61,17 @@ export class PlayerMotor {
   speedMult = 1;
   /** Set by the weapon system: firing or aiming cancels sprint. */
   sprintBlocked = false;
+  /** Downed players crawl: forced low, slow, no jumping or sprinting. */
+  downed = false;
+  /** Separate head hitbox (enemies, for headshots). Follows the eye height. */
+  readonly headCollider: RAPIER.Collider | null = null;
+  private readonly ownHead: ((c: RAPIER.Collider) => boolean) | undefined;
 
   constructor(
     private readonly world: RAPIER.World,
     spawn: Vec3,
     yaw = 0,
+    opts: { head?: boolean } = {},
   ) {
     this.state = {
       pos: { ...spawn },
@@ -81,6 +91,12 @@ export class PlayerMotor {
       RAPIER.ColliderDesc.capsule(hh, MOVE.radius).setTranslation(0, hh + MOVE.radius, 0),
       this.body,
     );
+    if (opts.head) {
+      const head = world.createCollider(RAPIER.ColliderDesc.ball(MOVE.headRadius).setTranslation(0, MOVE.standEye, 0), this.body);
+      this.headCollider = head;
+      // The movement query must not collide with our own head.
+      this.ownHead = (c) => c.handle !== head.handle;
+    }
     this.controller = world.createCharacterController(0.02);
     this.controller.enableAutostep(MOVE.maxStep, 0.2, false);
     this.controller.enableSnapToGround(0.3);
@@ -97,17 +113,18 @@ export class PlayerMotor {
     s.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, s.pitch + cmd.pitchDelta));
 
     // Crouch toggles; jumping while crouched stands up instead.
-    if (pressed(cmd, prev, Act.Crouch)) this.setCrouched(!s.crouched);
-    const jumpPressed = pressed(cmd, prev, Act.Jump);
+    if (this.downed) this.setCrouched(true);
+    else if (pressed(cmd, prev, Act.Crouch)) this.setCrouched(!s.crouched);
+    const jumpPressed = !this.downed && pressed(cmd, prev, Act.Jump);
     if (jumpPressed && s.crouched) this.setCrouched(false);
 
     // Sprint: toggled by an L3 press, held by Shift. Ends when you stop pushing forward or crouch.
     if (pressed(cmd, prev, Act.Sprint)) this.sprintToggle = !this.sprintToggle;
-    if (cmd.moveY < 0.5 || s.crouched || this.sprintBlocked) this.sprintToggle = false;
-    s.sprinting = !s.crouched && !this.sprintBlocked && cmd.moveY >= 0.5 && (this.sprintToggle || has(cmd, Act.SprintHold));
+    if (cmd.moveY < 0.5 || s.crouched || this.sprintBlocked || this.downed) this.sprintToggle = false;
+    s.sprinting = !this.downed && !s.crouched && !this.sprintBlocked && cmd.moveY >= 0.5 && (this.sprintToggle || has(cmd, Act.SprintHold));
 
     // Horizontal velocity: accelerate toward the stick direction (stick magnitude scales speed).
-    const speed = (s.crouched ? MOVE.crouchSpeed : s.sprinting ? MOVE.sprintSpeed : MOVE.walkSpeed) * this.speedMult;
+    const speed = this.downed ? MOVE.crawlSpeed : (s.crouched ? MOVE.crouchSpeed : s.sprinting ? MOVE.sprintSpeed : MOVE.walkSpeed) * this.speedMult;
     const sin = Math.sin(s.yaw);
     const cos = Math.cos(s.yaw);
     // Forward = (-sin, 0, -cos); right = (cos, 0, -sin).
@@ -127,7 +144,7 @@ export class PlayerMotor {
 
     const desired = { x: s.vel.x * dt, y: s.vel.y * dt, z: s.vel.z * dt };
     // Thrown grenades (dynamic bodies) don't block players.
-    this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
+    this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, this.ownHead);
     const moved = this.controller.computedMovement();
     const grounded = this.controller.computedGrounded();
 
@@ -146,11 +163,32 @@ export class PlayerMotor {
     s.pos.z += moved.z;
     this.body.setNextKinematicTranslation(s.pos);
 
-    const targetEye = s.crouched ? MOVE.crouchEye : MOVE.standEye;
+    const targetEye = this.downed ? MOVE.downedEye : s.crouched ? MOVE.crouchEye : MOVE.standEye;
     const eyeRate = ((MOVE.standEye - MOVE.crouchEye) / MOVE.crouchTime) * dt;
     s.eyeHeight = approach(s.eyeHeight, targetEye, eyeRate);
+    this.headCollider?.setTranslationWrtParent({ x: 0, y: s.eyeHeight - 0.02, z: 0 });
 
     this.prevCmd = cmd;
+  }
+
+  /** Crouch or stand directly (AI). Standing fails without headroom. */
+  setCrouch(crouch: boolean): void {
+    this.setCrouched(crouch);
+  }
+
+  /** Move instantly (respawn). */
+  teleport(p: Vec3): void {
+    const s = this.state;
+    Object.assign(s.pos, p);
+    Object.assign(s.vel, { x: 0, y: 0, z: 0 });
+    this.body.setTranslation(p, true);
+    this.body.setNextKinematicTranslation(p);
+  }
+
+  /** Turn collision (and so hit detection) on or off, for the dead. */
+  setEnabled(on: boolean): void {
+    this.collider.setEnabled(on);
+    this.headCollider?.setEnabled(on);
   }
 
   private setCrouched(crouch: boolean): void {

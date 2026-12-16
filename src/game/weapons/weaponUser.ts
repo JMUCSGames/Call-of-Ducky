@@ -167,6 +167,27 @@ export class WeaponUser {
     this.moveMult = d.moveMult + (d.adsMoveMult - d.moveMult) * this.ads;
   }
 
+  /** Downed: switch straight to the sidearm (the semi-auto gun in the loadout). */
+  forceSidearm(): void {
+    const i = this.loadout.findIndex((id) => WEAPONS[id].fireMode === 'semi');
+    if (i >= 0) this.current = i;
+    this.reloadLeft = 0;
+    this.swapLeft = 0;
+    this.ads = 0;
+    this.bloom = 0;
+  }
+
+  /** Any reserve or frags missing? */
+  needsAmmo(): boolean {
+    return this.grenades < FRAG.count || this.loadout.some((id, i) => this.ammo[i]!.reserve < WEAPONS[id].reserve);
+  }
+
+  /** Ammo crate / end of wave: reserves and frags back to full (magazines are left alone). */
+  refill(): void {
+    this.loadout.forEach((id, i) => (this.ammo[i]!.reserve = Math.max(this.ammo[i]!.reserve, WEAPONS[id].reserve)));
+    this.grenades = FRAG.count;
+  }
+
   private startReload(world: WeaponWorld): void {
     if (this.reloading || this.swapLeft > 0) return;
     const d = this.def;

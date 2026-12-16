@@ -1,10 +1,45 @@
 import type { Rect } from '../render/layout';
 
+/** Seconds a damage-direction arc stays up. */
+const HURT_TIME = 1.4;
+
+export interface HudMarker {
+  /** Position in the viewport, 0..1 from the top-left. */
+  x: number;
+  y: number;
+  behind: boolean;
+  kind: 'enemy' | 'location' | 'teammate' | 'downed' | 'ammo';
+  color: string;
+  label: string;
+  /** Keep it on screen (pinned to the edge with an arrow) when it's off-screen. */
+  clamp: boolean;
+}
+
 export interface HudPlayer {
   slot: number;
   rect: Rect;
   color: string;
   label: string;
+  /** Player position and facing, for damage-direction arcs. */
+  pos: { x: number; z: number };
+  yaw: number;
+  life: {
+    /** Health 0..1. */
+    hp: number;
+    state: 'up' | 'downed' | 'dead';
+    /** Seconds of bleed-out left while downed. */
+    bleed: number;
+    /** Being revived: progress 0..1 and by whom. */
+    revive: number;
+    reviver: string | null;
+    /** Name of the teammate being watched while dead. */
+    spectating: string | null;
+  } | null;
+  /** Hold-to-use prompt (HTML) and progress 0..1. */
+  interact: { html: string; progress: number } | null;
+  markers: HudMarker[];
+  /** Top-center mission line (waves), or null. */
+  mission: string | null;
   /** Centered banner text (e.g. "Controller disconnected"), or null. */
   banner: string | null;
   weapon: {
@@ -41,6 +76,17 @@ interface ViewEls {
   reloadBar: HTMLDivElement;
   prompt: HTMLDivElement;
   hitLeft: number;
+  vignette: HTMLDivElement;
+  health: HTMLDivElement;
+  dmg: HTMLDivElement;
+  markers: HTMLDivElement;
+  interact: HTMLDivElement;
+  interactText: HTMLDivElement;
+  status: HTMLDivElement;
+  mission: HTMLDivElement;
+  /** Recent hits: where from (world x/z) and how long left to show. */
+  hurts: { x: number; z: number; left: number }[];
+  hurtFlash: number;
 }
 
 /**
@@ -62,6 +108,17 @@ export class Hud {
     e.hitLeft = kill ? 0.3 : 0.15;
     e.hit.classList.toggle('kill', kill);
     e.hit.classList.toggle('head', head);
+  }
+
+  /** Took damage from a world position: red arc pointing at it, and a flash. */
+  hurt(slot: number, from: { x: number; z: number }, amount: number): void {
+    const e = this.el.get(slot);
+    if (!e) return;
+    const same = e.hurts.find((h) => Math.hypot(h.x - from.x, h.z - from.z) < 2);
+    if (same) same.left = HURT_TIME;
+    else e.hurts.push({ x: from.x, z: from.z, left: HURT_TIME });
+    if (e.hurts.length > 6) e.hurts.shift();
+    e.hurtFlash = Math.min(0.5, e.hurtFlash + amount / 60);
   }
 
   update(players: HudPlayer[], dt: number): void {
@@ -88,15 +145,25 @@ export class Hud {
       e.tag.style.top = r.y === 0 ? `${sx}vh` : '1.2vh';
       e.ammo.style.right = r.x + r.w >= 1 ? `${sx}vw` : '1.2vw';
       e.ammo.style.bottom = r.y + r.h >= 1 ? `${sx}vh` : '1.2vh';
-      setText(e.tag, p.label);
+      setText(e.tag.firstElementChild as HTMLElement, p.label);
       setText(e.banner, p.banner ?? '');
       e.banner.style.display = p.banner ? 'block' : 'none';
 
       e.hitLeft = Math.max(0, e.hitLeft - dt);
       e.hit.style.opacity = e.hitLeft > 0 ? '1' : '0';
+      setText(e.mission, p.mission ?? '');
+      e.mission.style.display = p.mission ? 'block' : 'none';
+      this.updateLife(e, p, dt);
+      this.updateMarkers(e, p.markers);
+      e.interact.style.display = p.interact ? 'block' : 'none';
+      if (p.interact) {
+        if (e.interactText.innerHTML !== p.interact.html) e.interactText.innerHTML = p.interact.html;
+        e.interact.style.setProperty('--p', String(p.interact.progress));
+      }
 
-      const w = p.weapon;
+      const w = p.life?.state === 'dead' ? null : p.weapon;
       e.ammo.style.display = w ? 'block' : 'none';
+      e.cross.style.display = w ? 'block' : 'none';
       if (!w) continue;
       setText(e.weaponName, w.name);
       const reserve = w.infinite ? '∞' : String(w.reserve);
@@ -122,6 +189,90 @@ export class Hud {
     }
   }
 
+  private updateLife(e: ViewEls, p: HudPlayer, dt: number): void {
+    const life = p.life;
+    const hp = life ? life.hp : 1;
+    e.health.style.display = life ? 'block' : 'none';
+    e.health.style.setProperty('--hp', hp.toFixed(3));
+    e.health.classList.toggle('low', hp < 0.35);
+
+    // Red edges: grow as health drops, flash on each hit, solid while downed.
+    e.hurtFlash = Math.max(0, e.hurtFlash - dt * 1.5);
+    const base = !life || life.state === 'dead' ? 0 : life.state === 'downed' ? 0.8 : Math.pow(1 - hp, 1.6) * 0.8;
+    e.vignette.style.opacity = Math.min(1, base + e.hurtFlash).toFixed(3);
+
+    // Damage arcs, re-aimed every frame as you turn.
+    e.hurts = e.hurts.filter((h) => (h.left -= dt) > 0);
+    while (e.dmg.children.length < e.hurts.length) e.dmg.append(div('arc'));
+    const fx = -Math.sin(p.yaw);
+    const fz = -Math.cos(p.yaw);
+    Array.from(e.dmg.children as HTMLCollectionOf<HTMLElement>).forEach((arc, i) => {
+      const h = e.hurts[i];
+      arc.style.display = h ? 'block' : 'none';
+      if (!h) return;
+      const dx = h.x - p.pos.x;
+      const dz = h.z - p.pos.z;
+      const ahead = dx * fx + dz * fz;
+      const right = dx * -fz + dz * fx;
+      const deg = (Math.atan2(right, ahead) * 180) / Math.PI;
+      arc.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+      arc.style.opacity = Math.min(1, h.left / (HURT_TIME * 0.5)).toFixed(2);
+    });
+
+    let status = '';
+    if (life?.state === 'downed') {
+      status = life.reviver
+        ? `<b>${life.reviver}</b> is reviving you<div class="bar" style="--p:${life.revive.toFixed(3)}"></div>`
+        : `DOWNED · ${Math.ceil(life.bleed)}s<small>Crawl to cover · a teammate can revive you</small>`;
+    } else if (life?.state === 'dead') {
+      status = `OUT UNTIL NEXT WAVE${life.spectating ? `<small>Watching ${life.spectating}</small>` : ''}`;
+    }
+    if (e.status.innerHTML !== status) e.status.innerHTML = status;
+    e.status.style.display = status ? 'block' : 'none';
+    e.status.classList.toggle('downed', life?.state === 'downed');
+  }
+
+  /** World markers: pings, teammates, downed teammates, the ammo crate. */
+  private updateMarkers(e: ViewEls, markers: HudMarker[]): void {
+    while (e.markers.children.length < markers.length) {
+      const m = div('hud-marker');
+      m.innerHTML = '<b class="arrow"></b><i class="icon"></i><span class="label"></span>';
+      e.markers.append(m);
+    }
+    Array.from(e.markers.children as HTMLCollectionOf<HTMLElement>).forEach((el, i) => {
+      const m = markers[i];
+      if (!m) {
+        el.style.display = 'none';
+        return;
+      }
+      let { x, y } = m;
+      const off = m.behind || x < 0.04 || x > 0.96 || y < 0.07 || y > 0.93;
+      if (off && !m.clamp) {
+        el.style.display = 'none';
+        return;
+      }
+      let arrow = 0;
+      if (off) {
+        // Pin to the edge, along the direction from the center.
+        let dx = x - 0.5;
+        let dy = y - 0.5;
+        if (Math.abs(dx) + Math.abs(dy) < 1e-3) dy = 1;
+        const k = Math.min(0.44 / Math.max(1e-4, Math.abs(dx)), 0.4 / Math.max(1e-4, Math.abs(dy)));
+        x = 0.5 + dx * k;
+        y = 0.5 + dy * k;
+        arrow = (Math.atan2(dy, dx) * 180) / Math.PI;
+      }
+      el.style.display = 'block';
+      const cls = `hud-marker ${m.kind}${off ? ' off' : ''}`;
+      if (el.className !== cls) el.className = cls;
+      el.style.left = `${(x * 100).toFixed(2)}%`;
+      el.style.top = `${(y * 100).toFixed(2)}%`;
+      el.style.setProperty('--c', m.color);
+      (el.firstElementChild as HTMLElement).style.transform = `rotate(${arrow.toFixed(0)}deg)`;
+      setText(el.lastElementChild as HTMLElement, m.label);
+    });
+  }
+
   setVisible(v: boolean): void {
     this.root.style.display = v ? 'block' : 'none';
   }
@@ -143,9 +294,23 @@ export class Hud {
     const reloadBar = div('reload');
     const inv = div('inv');
     ammo.append(weaponName, count, reloadBar, frags, inv);
-    root.append(scope, tag, cross, hit, prompt, banner, ammo);
+    const vignette = div('hud-vignette');
+    const health = div('hud-health');
+    health.innerHTML = '<i></i>';
+    const dmg = div('hud-dmg');
+    const markers = div('hud-markers');
+    const interact = div('hud-interact');
+    const interactText = div('t');
+    interact.append(interactText, div('bar'));
+    const status = div('hud-status');
+    const mission = div('hud-mission');
+    tag.append(document.createElement('span'), health, mission);
+    root.append(vignette, scope, markers, dmg, tag, cross, hit, prompt, interact, status, banner, ammo);
     this.root.append(root);
-    return { root, tag, banner, cross, hit, scope, ammo, weaponName, count, frags, inv, reloadBar, prompt, hitLeft: 0 };
+    return {
+      root, tag, banner, cross, hit, scope, ammo, weaponName, count, frags, inv, reloadBar, prompt, hitLeft: 0,
+      vignette, health, dmg, markers, interact, interactText, status, mission, hurts: [], hurtFlash: 0,
+    };
   }
 }
 

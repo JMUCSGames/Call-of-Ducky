@@ -20,10 +20,15 @@ export class Grenades {
 
   throw(owner: number, eye: Vec3, dir: Vec3): void {
     const start = { x: eye.x + dir.x * 0.6, y: eye.y + dir.y * 0.6 - 0.1, z: eye.z + dir.z * 0.6 };
+    this.launch(owner, start, { x: dir.x * FRAG.throwSpeed, y: dir.y * FRAG.throwSpeed + FRAG.throwUp, z: dir.z * FRAG.throwSpeed });
+  }
+
+  /** Launch from `start` with an exact velocity (enemy throws are aimed this way). */
+  launch(owner: number, start: Vec3, vel: Vec3): void {
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(start.x, start.y, start.z)
-        .setLinvel(dir.x * FRAG.throwSpeed, dir.y * FRAG.throwSpeed + FRAG.throwUp, dir.z * FRAG.throwSpeed)
+        .setLinvel(vel.x, vel.y, vel.z)
         .setLinearDamping(0.1)
         .setAngularDamping(1.5)
         .setCcdEnabled(true),

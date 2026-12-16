@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { RAPIER } from './physics';
+import type { LevelBox, LevelData } from './level';
 
 type Vec3 = [number, number, number];
 
@@ -21,6 +21,7 @@ const COLORS = {
   crate: 0xa2814f,
   ramp: 0x9aa2a8,
   accent: 0x5d6b7a,
+  ammo: 0x4d6a3c,
 } as const;
 
 /**
@@ -94,42 +95,89 @@ function blocks(): Block[] {
 
   // Pillars.
   for (const [x, z] of [[-8, -2], [-2, -6], [18, 2], [22, -4]] as const) b.push({ p: [x, 2, z], s: [1, 4, 1], c: 'concrete' });
+  // Ammo crate by the player spawn (hold Interact next to it to restock).
+  b.push({ p: AMMO_CRATE, s: [1.4, 0.8, 0.9], c: 'ammo' });
   return b;
+}
+
+const AMMO_CRATE: Vec3 = [0, 0.4, 27];
+
+const DEG = Math.PI / 180;
+
+function blockTransform(blk: Block): { pos: THREE.Vector3; q: THREE.Quaternion } {
+  const [rx, ry, rz] = blk.r ?? [0, 0, 0];
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx * DEG, ry * DEG, rz * DEG));
+  return { pos: new THREE.Vector3(...blk.p), q };
+}
+
+let cached: LevelData | null = null;
+
+/** The yard as plain data for the sim: collision boxes, navmesh triangles, spawns. */
+export function greyboxLevel(): LevelData {
+  if (cached) return cached;
+  const boxes: LevelBox[] = [];
+  const navPositions: number[] = [];
+  const navIndices: number[] = [];
+  const m = new THREE.Matrix4();
+  const one = new THREE.Vector3(1, 1, 1);
+  for (const blk of blocks()) {
+    const { pos, q } = blockTransform(blk);
+    const [rx, ry, rz] = blk.r ?? [0, 0, 0];
+    boxes.push({
+      pos: { x: pos.x, y: pos.y, z: pos.z },
+      half: { x: blk.s[0] / 2, y: blk.s[1] / 2, z: blk.s[2] / 2 },
+      rot: { x: q.x, y: q.y, z: q.z, w: q.w },
+      yaw: rx === 0 && rz === 0 ? ry * DEG : null,
+    });
+    const g = new THREE.BoxGeometry(...blk.s).applyMatrix4(m.compose(pos, q, one));
+    const base = navPositions.length / 3;
+    navPositions.push(...(g.attributes.position!.array as Float32Array));
+    for (const i of g.index!.array) navIndices.push(base + i);
+    g.dispose();
+  }
+  const v = (x: number, y: number, z: number) => ({ x, y, z });
+  cached = {
+    boxes,
+    navPositions,
+    navIndices,
+    playerSpawns: [v(-3, 0.05, 24), v(3, 0.05, 24), v(-3, 0.05, 20), v(3, 0.05, 20)],
+    enemySpawns: [
+      v(-22, 0, -25),
+      v(0, 0, -26),
+      v(22, 0, -26),
+      v(-12, 0, -15),
+      v(12, 2.5, -12),
+      v(27, 0, -8),
+      v(-26, 0, -8),
+      v(-26, 0, 8),
+      v(27, 0, 6),
+    ],
+    ammoCrates: [v(AMMO_CRATE[0], AMMO_CRATE[1], AMMO_CRATE[2])],
+  };
+  return cached;
 }
 
 export interface Greybox {
   root: THREE.Group;
-  spawns: THREE.Vector3[];
   bounds: THREE.Box3;
   sun: THREE.DirectionalLight;
 }
 
-export function buildGreybox(scene: THREE.Scene, world: RAPIER.World): Greybox {
+/** The yard's visuals: one merged mesh per color, sky, fog and lights. */
+export function buildGreybox(scene: THREE.Scene): Greybox {
   const root = new THREE.Group();
   root.name = 'greybox';
   const geomsByColor = new Map<string, THREE.BufferGeometry[]>();
   const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const e = new THREE.Euler();
-  const pos = new THREE.Vector3();
   const one = new THREE.Vector3(1, 1, 1);
-  const DEG = Math.PI / 180;
 
   for (const blk of blocks()) {
-    const [rx, ry, rz] = blk.r ?? [0, 0, 0];
-    q.setFromEuler(e.set(rx * DEG, ry * DEG, rz * DEG));
-    pos.set(...blk.p);
+    const { pos, q } = blockTransform(blk);
     const g = new THREE.BoxGeometry(...blk.s);
     g.applyMatrix4(m.compose(pos, q, one));
     const list = geomsByColor.get(blk.c) ?? [];
     list.push(g);
     geomsByColor.set(blk.c, list);
-
-    world.createCollider(
-      RAPIER.ColliderDesc.cuboid(blk.s[0] / 2, blk.s[1] / 2, blk.s[2] / 2)
-        .setTranslation(pos.x, pos.y, pos.z)
-        .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }),
-    );
   }
 
   // One merged mesh per color = a handful of draw calls per viewport.
@@ -145,6 +193,10 @@ export function buildGreybox(scene: THREE.Scene, world: RAPIER.World): Greybox {
     mesh.matrixAutoUpdate = false;
     root.add(mesh);
   }
+  // Yellow band so the ammo crate reads as a pickup.
+  const band = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.12, 0.92), new THREE.MeshStandardMaterial({ color: 0xe8c547, roughness: 0.6 }));
+  band.position.set(AMMO_CRATE[0], AMMO_CRATE[1] + 0.1, AMMO_CRATE[2]);
+  root.add(band);
   const grid = new THREE.GridHelper(60, 60, 0x5f6a52, 0x6e7a60);
   grid.position.y = 0.01;
   root.add(grid);
@@ -169,7 +221,6 @@ export function buildGreybox(scene: THREE.Scene, world: RAPIER.World): Greybox {
   return {
     root,
     sun,
-    spawns: [new THREE.Vector3(-3, 0, 24), new THREE.Vector3(3, 0, 24), new THREE.Vector3(-3, 0, 20), new THREE.Vector3(3, 0, 20)],
     bounds: new THREE.Box3(new THREE.Vector3(-30, 0, -30), new THREE.Vector3(30, 4, 30)),
   };
 }

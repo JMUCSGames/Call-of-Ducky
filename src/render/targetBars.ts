@@ -78,6 +78,14 @@ export class TargetBars {
     }
   }
 
+  /** New mission: hide every bar. */
+  clear(): void {
+    for (const list of this.bars.values()) for (const b of list) {
+      b.left = 0;
+      b.group.visible = false;
+    }
+  }
+
   private create(slot: number, list: Bar[]): Bar {
     const group = new THREE.Group();
     const mk = (mat: THREE.Material, w: number, h: number, z: number) => {

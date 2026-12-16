@@ -20,6 +20,8 @@ export interface InputSource {
   confirmPressed(): boolean;
   /** Leave / back to lobby (View, Back or − / Backspace) pressed this frame. */
   backPressed(): boolean;
+  /** Menu left/right this frame (LB/RB, or Q/E): -1, 0 or 1. */
+  cyclePressed(): number;
 }
 
 /** Controller → command. The pad can be swapped on reconnect. */
@@ -53,7 +55,7 @@ export class PadSource implements InputSource {
       [Btn.L3, Act.Sprint],
       [Btn.RT, Act.Fire],
       [Btn.LT, Act.Ads],
-      [Btn.West, Act.Reload],
+      [Btn.West, Act.Reload | Act.Interact],
       [Btn.North, Act.Swap],
       [Btn.R3, Act.Melee],
       [Btn.Up, Act.Ping],
@@ -84,6 +86,11 @@ export class PadSource implements InputSource {
 
   backPressed(): boolean {
     return !!this.pad?.justPressed(Btn.Back);
+  }
+
+  cyclePressed(): number {
+    if (!this.pad) return 0;
+    return this.pad.justPressed(Btn.RB) ? 1 : this.pad.justPressed(Btn.LB) ? -1 : 0;
   }
 }
 
@@ -142,7 +149,8 @@ export class KeyboardMouseSource implements InputSource {
     if (k('ShiftLeft')) actions |= Act.SprintHold;
     if (this.mouseButtons & 1) actions |= Act.Fire;
     if (this.mouseButtons & 4) actions |= Act.Ads;
-    if (k('KeyR')) actions |= Act.Reload;
+    if (k('KeyR')) actions |= Act.Reload | Act.Interact;
+    if (k('KeyF')) actions |= Act.Interact;
     if (k('KeyQ')) actions |= Act.Ping;
     if (k('Digit1') || k('KeyE')) actions |= Act.Swap;
     if (k('KeyV')) actions |= Act.Melee;
@@ -166,6 +174,10 @@ export class KeyboardMouseSource implements InputSource {
 
   backPressed(): boolean {
     return this.justDown.has('Backspace');
+  }
+
+  cyclePressed(): number {
+    return this.justDown.has('KeyE') ? 1 : this.justDown.has('KeyQ') ? -1 : 0;
   }
 
   /** Lobby: Enter joins keyboard + mouse. */
@@ -208,5 +220,9 @@ export class BotSource implements InputSource {
 
   backPressed(): boolean {
     return false;
+  }
+
+  cyclePressed(): number {
+    return 0;
   }
 }

@@ -1,65 +1,157 @@
+import { DIFFICULTIES, ENEMIES, type DifficultyDef, type DifficultyId, type EnemyDef } from '../content/enemies';
 import { DEFAULT_LOADOUTS, FRAG, MELEE, type Loadout, type WeaponDef } from '../content/weapons';
 import { Rng } from '../core/rng';
-import { Act, has, type PlayerCommand, EMPTY_COMMAND } from '../input/command';
+import { Act, has, pressed, type PlayerCommand, EMPTY_COMMAND } from '../input/command';
+import { generateCover, type CoverPoint } from '../world/cover';
+import type { LevelData } from '../world/level';
+import { Nav } from '../world/nav';
 import { RAPIER, createWorld } from '../world/physics';
+import { Enemy, type AiContext, type AiTarget } from './ai/enemy';
+import { SquadCoordinator } from './ai/squad';
 import { anglesTo, assistBubble, findAssistTarget, frictionScale, rotationAssist, ASSIST, angleDiff, type AssistTarget } from './aimAssist';
-import type { SimEvent } from './events';
+import { Arena, type ArenaHost } from './arena';
+import { ENEMY_ID_BASE, type SimEvent } from './events';
 import { Grenades } from './grenades';
+import { PING, Pings } from './pings';
+import { HEALTH, Health } from './player/health';
 import { PlayerMotor, type MotorState, type Vec3 } from './player/motor';
 import { Dummy, RANGE_DUMMIES, type DummySpec } from './targets';
-import { damageAt, explosionDamage } from './weapons/ballistics';
+import { damageAt, explosionDamage, viewDir } from './weapons/ballistics';
 import { WeaponUser, eyeOf, type WeaponWorld } from './weapons/weaponUser';
+
+export type SimMode = 'range' | 'arena';
+
+export interface PlayerStats {
+  kills: number;
+  downs: number;
+  revives: number;
+  deaths: number;
+  shots: number;
+  hits: number;
+  damage: number;
+  friendlyHits: number;
+}
 
 export interface SimPlayer {
   slot: number;
   motor: PlayerMotor;
   weapons: WeaponUser;
+  health: Health;
   /** State at the end of the previous tick, for render interpolation. */
   prev: MotorState;
   prevCmd: PlayerCommand;
   /** ADS snap in progress toward this target. */
   snap: AssistTarget | null;
+  /** Something in reach to hold Interact on (revive a teammate, restock), with progress 0..1. */
+  interact: { kind: 'revive' | 'ammo'; target: number; progress: number } | null;
+  spawn: Vec3;
+  stats: PlayerStats;
 }
 
-type HitRef = { kind: 'dummy'; dummy: Dummy; head: boolean } | { kind: 'player'; slot: number };
+type HitRef = { kind: 'dummy'; dummy: Dummy; head: boolean } | { kind: 'enemy'; enemy: Enemy; head: boolean } | { kind: 'player'; slot: number };
+
+/** Something players can damage, for health bars and hit events. */
+interface Damageable {
+  id: number;
+  health: number;
+  maxHealth: number;
+  heavy: boolean;
+}
 
 export interface SimOptions {
   seed?: number;
-  /** Off by default; Hardmode turns it on (PLAN.md §5). */
+  /** Defaults to the difficulty's setting in the arena (Hardmode turns it on), off elsewhere. */
   friendlyFire?: boolean;
-  /** Reserve ammo never runs out (practice range, until resupply exists). */
+  /** Reserve ammo never runs out (practice range). */
   infiniteReserve?: boolean;
   dummies?: DummySpec[];
+  /** Level collision, navmesh and spawns. Without one, tests add their own colliders. */
+  level?: LevelData;
+  mode?: SimMode;
+  difficulty?: DifficultyId;
 }
+
+/** Hold Interact this long at the ammo crate. */
+const RESTOCK_TIME = 0.6;
+const CRATE_RANGE = 1.8;
+/** Enemies hear gunfire this far away. */
+const HEARING_RANGE = 40;
+/** Corpses stay this long before the body is removed. */
+const CORPSE_TIME = 6;
+/** Enemy rounds lose some punch at long range. */
+const ENEMY_FALLOFF_START = 35;
 
 /**
  * The shared world simulation. Takes one command per player per tick and
  * advances everything by a fixed step. No rendering, DOM or wall-clock time.
  */
-export class Sim implements WeaponWorld {
+export class Sim implements WeaponWorld, AiContext, ArenaHost {
   readonly world: RAPIER.World;
   readonly rng: Rng;
+  readonly mode: SimMode;
+  readonly difficulty: DifficultyDef;
+  readonly level: LevelData | null;
   readonly players = new Map<number, SimPlayer>();
   readonly dummies: Dummy[] = [];
+  readonly enemies: Enemy[] = [];
   readonly grenades: Grenades;
+  readonly pings = new Pings();
+  readonly cover: CoverPoint[];
+  readonly squad: SquadCoordinator;
+  readonly arena: Arena | null;
   /** Events from the last step. */
   readonly events: SimEvent[] = [];
+  targets: AiTarget[] = [];
   friendlyFire: boolean;
   infiniteReserve: boolean;
   tick = 0;
+  private readonly navMesh: Nav | null;
   private readonly hitRefs = new Map<number, HitRef>();
+  private nextEnemyId = ENEMY_ID_BASE;
+  private nextSquad = 0;
+  /** Per player: seconds until their gunfire can alert enemies again (cheap hearing). */
+  private readonly noiseIn = new Map<number, number>();
 
   constructor(opts: SimOptions = {}) {
     this.world = createWorld();
     this.rng = new Rng(opts.seed ?? 1);
-    this.friendlyFire = opts.friendlyFire ?? false;
+    this.mode = opts.mode ?? 'range';
+    this.difficulty = DIFFICULTIES[opts.difficulty ?? 'veteran'];
+    this.friendlyFire = opts.friendlyFire ?? (this.mode === 'arena' && this.difficulty.friendlyFire);
     this.infiniteReserve = opts.infiniteReserve ?? false;
     this.grenades = new Grenades(this.world);
+    this.level = opts.level ?? null;
+    if (this.level) {
+      for (const b of this.level.boxes) {
+        this.world.createCollider(RAPIER.ColliderDesc.cuboid(b.half.x, b.half.y, b.half.z).setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.rot));
+      }
+      this.navMesh = new Nav(this.level.navPositions, this.level.navIndices);
+      this.cover = generateCover(this.level.boxes, this.navMesh);
+    } else {
+      this.navMesh = null;
+      this.cover = [];
+    }
+    this.squad = new SquadCoordinator(this.difficulty.shooters + 1, this.difficulty.grenadeCooldown);
+    this.arena = this.mode === 'arena' ? new Arena() : null;
     (opts.dummies ?? []).forEach((spec) => this.addDummy(spec));
   }
 
   static withRange(opts: SimOptions = {}): Sim {
-    return new Sim({ infiniteReserve: true, ...opts, dummies: opts.dummies ?? RANGE_DUMMIES });
+    return new Sim({ infiniteReserve: true, ...opts, mode: 'range', dummies: opts.dummies ?? RANGE_DUMMIES });
+  }
+
+  get nav(): Nav {
+    if (!this.navMesh) throw new Error('This sim has no level navmesh');
+    return this.navMesh;
+  }
+
+  get playerCount(): number {
+    return this.players.size;
+  }
+
+  dispose(): void {
+    this.navMesh?.dispose();
+    this.world.free();
   }
 
   addDummy(spec: DummySpec): Dummy {
@@ -75,7 +167,18 @@ export class Sim implements WeaponWorld {
     const motor = new PlayerMotor(this.world, spawn, yaw);
     const weapons = new WeaponUser(slot, loadout ?? DEFAULT_LOADOUTS[slot % DEFAULT_LOADOUTS.length]!);
     weapons.infiniteReserve = this.infiniteReserve;
-    const p: SimPlayer = { slot, motor, weapons, prev: cloneState(motor.state), prevCmd: { ...EMPTY_COMMAND }, snap: null };
+    const p: SimPlayer = {
+      slot,
+      motor,
+      weapons,
+      health: new Health(this.difficulty.bleedOut),
+      prev: cloneState(motor.state),
+      prevCmd: { ...EMPTY_COMMAND },
+      snap: null,
+      interact: null,
+      spawn: { ...spawn },
+      stats: { kills: 0, downs: 0, revives: 0, deaths: 0, shots: 0, hits: 0, damage: 0, friendlyHits: 0 },
+    };
     this.players.set(slot, p);
     this.hitRefs.set(motor.collider.handle, { kind: 'player', slot });
     return p;
@@ -89,9 +192,28 @@ export class Sim implements WeaponWorld {
     this.players.delete(slot);
   }
 
+  /** Spawn one enemy at a point (snapped to the navmesh). */
+  addEnemy(type: EnemyDef['id'], pos: Vec3, squad = this.nextSquad++, yaw = 0): Enemy {
+    const at = this.navMesh?.closest(pos) ?? pos;
+    const e = new Enemy(this.nextEnemyId++, ENEMIES[type], squad, this.world, { x: at.x, y: at.y + 0.05, z: at.z }, yaw);
+    this.enemies.push(e);
+    this.hitRefs.set(e.motor.collider.handle, { kind: 'enemy', enemy: e, head: false });
+    this.hitRefs.set(e.motor.headCollider!.handle, { kind: 'enemy', enemy: e, head: true });
+    return e;
+  }
+
+  enemy(id: number): Enemy | undefined {
+    return this.enemies.find((e) => e.id === id);
+  }
+
   step(dt: number, commands: ReadonlyMap<number, PlayerCommand>): void {
     this.events.length = 0;
     for (const d of this.dummies) d.step(dt);
+    for (const [slot, t] of this.noiseIn) this.noiseIn.set(slot, t - dt);
+
+    this.squad.maxAttackers = this.difficulty.shooters + this.players.size;
+    this.squad.step(dt);
+    this.arena?.step(dt, this);
 
     for (const p of this.players.values()) {
       copyState(p.motor.state, p.prev);
@@ -100,30 +222,65 @@ export class Sim implements WeaponWorld {
       p.prevCmd = cmd;
     }
 
+    this.refreshTargets();
+    for (const e of this.enemies) e.step(dt, this);
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i]!;
+      if (e.alive || e.deadFor < CORPSE_TIME) continue;
+      this.hitRefs.delete(e.motor.collider.handle);
+      this.hitRefs.delete(e.motor.headCollider!.handle);
+      e.motor.dispose();
+      this.enemies.splice(i, 1);
+    }
+
     for (const g of this.grenades.step(dt)) this.explode(g.owner, g.pos);
+    this.pings.step(dt, (id) => {
+      const e = this.enemy(id);
+      return e?.alive ? { x: e.pos.x, y: e.pos.y + 2.1, z: e.pos.z } : null;
+    });
 
     // Moves kinematic bodies and grenades so next tick's queries see them.
     this.world.step();
     this.grenades.syncPositions();
+
+    // Everyone down or dead at once: mission failed.
+    if (this.arena && this.players.size > 0 && [...this.players.values()].every((p) => p.health.state !== 'up')) this.arena.fail(this);
     this.tick++;
   }
 
+  // ---------------------------------------------------------------- players
+
   private stepPlayer(p: SimPlayer, cmd: PlayerCommand, dt: number): void {
+    const h = p.health;
+    if (h.step(dt)) this.onDied(p);
+    if (h.state === 'dead') {
+      p.interact = null;
+      return;
+    }
+
+    let c = cmd;
+    if (h.state === 'downed') {
+      // Crawling with the sidearm: no jumping, sprinting, swapping, frags or melee.
+      c = { ...c, actions: c.actions & ~(Act.Jump | Act.Crouch | Act.Sprint | Act.SprintHold | Act.Swap | Act.Melee | Act.Lethal | Act.Tactical | Act.Interact) };
+    }
+    const using = h.state === 'up' && this.updateInteract(p, cmd, dt);
+    // X is "use" while something is in reach; tapping it doesn't also reload.
+    if (p.interact) c = { ...c, actions: c.actions & ~Act.Reload };
+    if (using) c = { ...c, moveX: 0, moveY: 0, actions: c.actions & ~(Act.Fire | Act.Ads | Act.Lethal | Act.Melee | Act.Swap) };
+
     const m = p.motor.state;
     const w = p.weapons;
-    const level = cmd.aimAssist;
+    const level = c.aimAssist;
     const assist = level > 0;
 
     // Look sensitivity drops while aiming (weapon tuning × the player's setting).
-    const adsLook = 1 + (w.def.adsLook * cmd.adsLook - 1) * w.ads;
-    let yawDelta = cmd.yawDelta * adsLook;
-    let pitchDelta = cmd.pitchDelta * adsLook;
+    const adsLook = 1 + (w.def.adsLook * c.adsLook - 1) * w.ads;
+    let yawDelta = c.yawDelta * adsLook;
+    let pitchDelta = c.pitchDelta * adsLook;
 
     const eyeBefore = eyeOf(m);
     const targets = assist ? this.assistTargets() : [];
-    const hit = assist
-      ? findAssistTarget(eyeBefore, m.yaw, m.pitch, targets, w.ads, (t) => this.canSee(eyeBefore, t.center, p), assistBubble(level))
-      : null;
+    const hit = assist ? findAssistTarget(eyeBefore, m.yaw, m.pitch, targets, w.ads, (t) => this.clear(eyeBefore, t.center), assistBubble(level)) : null;
     if (hit) {
       const f = frictionScale(hit, w.ads, level);
       yawDelta *= f;
@@ -132,7 +289,7 @@ export class Sim implements WeaponWorld {
 
     p.motor.speedMult = w.moveMult;
     p.motor.sprintBlocked = w.blocksSprint;
-    p.motor.step({ ...cmd, yawDelta, pitchDelta }, dt);
+    p.motor.step({ ...c, yawDelta, pitchDelta }, dt);
 
     if (hit) {
       const rot = rotationAssist(eyeBefore, eyeOf(m), hit, level);
@@ -141,13 +298,13 @@ export class Sim implements WeaponWorld {
     }
 
     // ADS snap: starting to aim near a target pulls toward it while ADS comes up.
-    const adsStarting = has(cmd, Act.Ads) && !has(p.prevCmd, Act.Ads);
+    const adsStarting = has(c, Act.Ads) && !has(p.prevCmd, Act.Ads);
     if (assist && adsStarting) {
       const eye = eyeOf(m);
-      const snap = findAssistTarget(eye, m.yaw, m.pitch, targets, 1, (t) => this.canSee(eye, t.center, p), snapScale(eye, targets) * assistBubble(level));
+      const snap = findAssistTarget(eye, m.yaw, m.pitch, targets, 1, (t) => this.clear(eye, t.center), snapScale(eye, targets) * assistBubble(level));
       p.snap = snap?.target ?? null;
     }
-    if (!has(cmd, Act.Ads) || w.ads >= 1) p.snap = null;
+    if (!has(c, Act.Ads) || w.ads >= 1) p.snap = null;
     if (p.snap) {
       const a = anglesTo(eyeOf(m), p.snap.center);
       const pull = Math.min(0.5, ASSIST.snapPull * level);
@@ -155,24 +312,263 @@ export class Sim implements WeaponWorld {
       m.pitch += angleDiff(a.pitch, m.pitch) * pull;
     }
 
-    w.step(cmd, p.prevCmd, dt, m, this);
+    w.step(c, p.prevCmd, dt, m, this);
+    if (pressed(cmd, p.prevCmd, Act.Ping)) this.ping(p);
+  }
+
+  /**
+   * Find what's in reach (a downed teammate first, then the ammo crate) and
+   * advance the hold. Returns true while the player is busy using it.
+   */
+  private updateInteract(p: SimPlayer, cmd: PlayerCommand, dt: number): boolean {
+    const pos = p.motor.state.pos;
+    let found: { kind: 'revive' | 'ammo'; target: number } | null = null;
+    let best: number = HEALTH.reviveRange;
+    for (const q of this.players.values()) {
+      if (q === p || q.health.state !== 'downed') continue;
+      if (q.health.reviver >= 0 && q.health.reviver !== p.slot) continue;
+      const d = Math.hypot(q.motor.state.pos.x - pos.x, q.motor.state.pos.z - pos.z);
+      if (d < best && Math.abs(q.motor.state.pos.y - pos.y) < 1.5) {
+        best = d;
+        found = { kind: 'revive', target: q.slot };
+      }
+    }
+    if (!found && this.level && p.weapons.needsAmmo() && !this.infiniteReserve) {
+      this.level.ammoCrates.forEach((c, i) => {
+        if (!found && Math.hypot(c.x - pos.x, c.z - pos.z) < CRATE_RANGE && Math.abs(c.y - pos.y) < 1.5) found = { kind: 'ammo', target: i };
+      });
+    }
+
+    const prev = p.interact;
+    const changed = !found || !prev || prev.kind !== found.kind || prev.target !== found.target;
+    if (changed && prev?.kind === 'revive') this.stopReviving(p, prev.target);
+    if (!found) {
+      p.interact = null;
+      return false;
+    }
+    if (changed) p.interact = { ...found, progress: 0 };
+    const it = p.interact!;
+
+    if (!has(cmd, Act.Interact)) {
+      if (it.kind === 'revive') this.stopReviving(p, it.target);
+      it.progress = 0;
+      return false;
+    }
+    if (it.kind === 'revive') {
+      const q = this.players.get(it.target)!;
+      if (q.health.progressRevive(p.slot, dt)) {
+        q.motor.downed = false;
+        p.stats.revives++;
+        this.emit({ type: 'revived', slot: q.slot, by: p.slot });
+        p.interact = null;
+      } else {
+        it.progress = q.health.revive;
+      }
+      return true;
+    }
+    it.progress += dt / RESTOCK_TIME;
+    if (it.progress >= 1) {
+      p.weapons.refill();
+      this.emit({ type: 'resupply', slot: p.slot });
+      p.interact = null;
+    }
+    return true;
+  }
+
+  private stopReviving(p: SimPlayer, target: number): void {
+    const q = this.players.get(target);
+    if (q && q.health.reviver === p.slot) q.health.cancelRevive();
+  }
+
+  /** Mark what the player is looking at: an enemy (generously), else a spot in the world. */
+  private ping(p: SimPlayer): void {
+    const m = p.motor.state;
+    const eye = eyeOf(m);
+    const dir = viewDir(m.yaw + p.weapons.recoilYaw, m.pitch + p.weapons.recoilPitch);
+    const hit = this.world.castRay(new RAPIER.Ray(eye, dir), PING.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, p.motor.body);
+    const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
+    let enemy = ref?.kind === 'enemy' && ref.enemy.alive ? ref.enemy : null;
+    if (!enemy) {
+      let bestAngle = (PING.enemyConeDeg * Math.PI) / 180;
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        const v = { x: e.chest.x - eye.x, y: e.chest.y - eye.y, z: e.chest.z - eye.z };
+        const len = Math.hypot(v.x, v.y, v.z);
+        if (len > PING.range) continue;
+        const angle = Math.acos(Math.min(1, (v.x * dir.x + v.y * dir.y + v.z * dir.z) / len));
+        if (angle < bestAngle && this.clear(eye, e.chest)) {
+          bestAngle = angle;
+          enemy = e;
+        }
+      }
+    }
+    let added = null;
+    if (enemy) {
+      added = this.pings.add(p.slot, 'enemy', { x: enemy.pos.x, y: enemy.pos.y + 2.1, z: enemy.pos.z }, enemy.id);
+    } else if (hit) {
+      const t = hit.timeOfImpact;
+      added = this.pings.add(p.slot, 'location', { x: eye.x + dir.x * t, y: eye.y + dir.y * t + 0.05, z: eye.z + dir.z * t });
+    }
+    if (added) this.emit({ type: 'ping', slot: p.slot, kind: added.kind, pos: { ...added.pos } });
+  }
+
+  private damagePlayer(p: SimPlayer, amount: number, from: Vec3, source: number): void {
+    p.health.bleedOut = this.bleedOutTime();
+    const r = p.health.damage(amount);
+    if (r === 'none') return;
+    if (source >= 0) {
+      const s = this.players.get(source);
+      if (s) s.stats.friendlyHits++;
+    }
+    this.emit({ type: 'playerHit', slot: p.slot, amount, from: { ...from }, friendly: source >= 0 });
+    if (r === 'downed') {
+      p.motor.downed = true;
+      p.weapons.forceSidearm();
+      p.snap = null;
+      if (p.interact?.kind === 'revive') this.stopReviving(p, p.interact.target);
+      p.interact = null;
+      p.stats.downs++;
+      this.emit({ type: 'downed', slot: p.slot });
+    } else if (r === 'died') {
+      this.onDied(p);
+    }
+  }
+
+  private onDied(p: SimPlayer): void {
+    p.motor.downed = false;
+    p.motor.setEnabled(false);
+    p.interact = null;
+    p.stats.deaths++;
+    this.emit({ type: 'died', slot: p.slot });
+  }
+
+  /** Shortens slightly per player beyond two: more people to come and help (PLAN.md §6). */
+  private bleedOutTime(): number {
+    return Math.max(8, this.difficulty.bleedOut - 2 * Math.max(0, this.players.size - 2));
+  }
+
+  private refreshTargets(): void {
+    this.targets = [];
+    for (const p of this.players.values()) {
+      if (p.health.state === 'dead') continue;
+      const s = p.motor.state;
+      const eye = { x: s.pos.x, y: s.pos.y + s.eyeHeight, z: s.pos.z };
+      const downed = p.health.state === 'downed';
+      this.targets.push({
+        slot: p.slot,
+        pos: { ...s.pos },
+        eye,
+        chest: { x: eye.x, y: downed ? s.pos.y + 0.35 : eye.y - 0.45, z: eye.z },
+        speed: Math.hypot(s.vel.x, s.vel.z),
+        downed,
+      });
+    }
   }
 
   private assistTargets(): AssistTarget[] {
-    return this.dummies.filter((d) => d.alive).map((d) => ({ center: d.chest }));
+    const out: AssistTarget[] = this.dummies.filter((d) => d.alive).map((d) => ({ center: d.chest }));
+    for (const e of this.enemies) if (e.alive) out.push({ center: e.chest });
+    return out;
   }
 
-  /** Line of sight from `eye` to `point`, ignoring the viewer's own body. */
-  private canSee(eye: Vec3, point: Vec3, viewer: SimPlayer): boolean {
-    const dx = point.x - eye.x;
-    const dy = point.y - eye.y;
-    const dz = point.z - eye.z;
+  // ---------------------------------------------------------------- AiContext / ArenaHost
+
+  /** Line of sight against the static level only: players, enemies and grenades don't block. */
+  clear(from: Vec3, to: Vec3): boolean {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
     const dist = Math.hypot(dx, dy, dz);
-    const ray = new RAPIER.Ray(eye, { x: dx / dist, y: dy / dist, z: dz / dist });
-    const hit = this.world.castRay(ray, dist, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, viewer.motor.body);
-    if (!hit) return true;
-    // Blocked only if something other than a target is in the way before the point.
-    return this.hitRefs.get(hit.collider.handle)?.kind === 'dummy' || hit.timeOfImpact >= dist - 0.4;
+    if (dist < 1e-4) return true;
+    const ray = new RAPIER.Ray(from, { x: dx / dist, y: dy / dist, z: dz / dist });
+    const flags = RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC | RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC;
+    return !this.world.castRay(ray, dist - 0.05, true, flags);
+  }
+
+  enemyFire(e: Enemy, origin: Vec3, dir: Vec3): void {
+    const w = e.def.weapon;
+    const hit = this.world.castRayAndGetNormal(new RAPIER.Ray(origin, dir), w.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, e.motor.body);
+    const dist = hit ? hit.timeOfImpact : w.range;
+    const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
+    this.emit({
+      type: 'shot',
+      slot: -1,
+      weapon: e.def.id,
+      origin,
+      end: { x: origin.x + dir.x * dist, y: origin.y + dir.y * dist, z: origin.z + dir.z * dist },
+      hitNormal: hit ? { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z } : null,
+      tracer: this.rng.next() < 0.5,
+      surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' ? 'player' : 'target',
+      enemy: e.id,
+    });
+    if (ref?.kind !== 'player') return;
+    const p = this.players.get(ref.slot);
+    if (!p) return;
+    const falloff = dist > ENEMY_FALLOFF_START ? 0.7 : 1;
+    this.damagePlayer(p, w.damage * this.difficulty.damageMult * falloff, e.eye, -1);
+  }
+
+  enemyGrenade(_e: Enemy, origin: Vec3, vel: Vec3): void {
+    this.grenades.launch(-1, origin, vel);
+    this.emit({ type: 'throw', slot: -1, pos: { ...origin } });
+  }
+
+  aliveEnemies(): number {
+    let n = 0;
+    for (const e of this.enemies) if (e.alive) n++;
+    return n;
+  }
+
+  /** Bring a squad in at an enemy spawn far from (and preferably out of sight of) every player. */
+  spawnSquad(types: EnemyDef['id'][]): boolean {
+    if (!this.level || !this.navMesh) return false;
+    const players = [...this.players.values()].filter((p) => p.health.state !== 'dead');
+    const scored = this.level.enemySpawns
+      .map((s) => {
+        let near = Infinity;
+        let seen = false;
+        for (const p of players) {
+          const pos = p.motor.state.pos;
+          near = Math.min(near, Math.hypot(s.x - pos.x, s.z - pos.z));
+          seen ||= this.clear(eyeOf(p.motor.state), { x: s.x, y: s.y + 1.2, z: s.z });
+        }
+        return { s, near, seen };
+      })
+      .filter((c) => c.near > 22);
+    if (scored.length === 0) return false;
+    const hidden = scored.filter((c) => !c.seen);
+    const pool = hidden.length > 0 ? hidden : scored;
+    const at = this.rng.pick(pool).s;
+    const squad = this.nextSquad++;
+    // Face the middle of the map.
+    const yaw = Math.atan2(at.x, at.z);
+    types.forEach((type, i) => {
+      const a = (i / types.length) * Math.PI * 2 + this.rng.range(0, 1);
+      const r = i === 0 ? 0 : this.rng.range(1.2, 2.5);
+      const enemy = this.addEnemy(type, { x: at.x + Math.cos(a) * r, y: at.y, z: at.z + Math.sin(a) * r }, squad, yaw);
+      // Arriving squads already know roughly where the players are.
+      const t = this.rng.pick(players);
+      if (t) enemy.alert(t.slot, t.motor.state.pos);
+    });
+    return true;
+  }
+
+  endOfWave(): void {
+    for (const p of this.players.values()) {
+      const h = p.health;
+      if (h.state === 'dead') {
+        p.motor.setEnabled(true);
+        p.motor.teleport(p.spawn);
+        copyState(p.motor.state, p.prev);
+        this.emit({ type: 'respawned', slot: p.slot });
+      } else if (h.state === 'downed') {
+        this.emit({ type: 'revived', slot: p.slot, by: -1 });
+      }
+      h.respawn();
+      p.motor.downed = false;
+      p.weapons.refill();
+    }
+    this.pings.clear();
   }
 
   // ---------------------------------------------------------------- WeaponWorld
@@ -188,7 +584,9 @@ export class Sim implements WeaponWorld {
     let kill = false;
     let friendly = false;
     let any = false;
-    const perTarget = new Map<Dummy, { amount: number; head: boolean; kill: boolean }>();
+    const perTarget = new Map<Damageable, { amount: number; head: boolean; kill: boolean }>();
+    if (shooter) shooter.stats.shots++;
+    this.makeNoise(slot, origin);
 
     dirs.forEach((dir, i) => {
       const ray = new RAPIER.Ray(origin, dir);
@@ -205,81 +603,126 @@ export class Sim implements WeaponWorld {
         end,
         hitNormal: hit ? { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z } : null,
         tracer: tracer && i === 0,
-        surface: !hit ? null : !ref ? 'world' : ref.kind === 'dummy' ? 'target' : 'player',
+        surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' ? 'player' : 'target',
       });
       if (!ref) return;
+      const headHit = ref.kind !== 'player' && ref.head;
+      const dmg = damageAt(dist, def) * (headHit ? def.headMultiplier : 1);
       if (ref.kind === 'player') {
         friendly = true;
         any = true;
-        // Player health arrives with M3; with friendly fire on, hits will count then.
+        const target = this.players.get(ref.slot);
+        if (this.friendlyFire && target) this.damagePlayer(target, dmg, origin, slot);
         return;
       }
-      const dmg = damageAt(dist, def) * (ref.head ? def.headMultiplier : 1);
       any = true;
       damage += dmg;
-      head ||= ref.head;
-      const killed = ref.dummy.damage(dmg);
+      head ||= headHit;
+      const { target, killed } = this.damageTarget(ref, dmg, slot, origin);
       kill ||= killed;
-      const t = perTarget.get(ref.dummy) ?? { amount: 0, head: false, kill: false };
+      const t = perTarget.get(target) ?? { amount: 0, head: false, kill: false };
       t.amount += dmg;
-      t.head ||= ref.head;
+      t.head ||= headHit;
       t.kill ||= killed;
-      perTarget.set(ref.dummy, t);
+      perTarget.set(target, t);
     });
 
     for (const [d, t] of perTarget) this.emitDamage(slot, d, t.amount, t.head, t.kill);
-
+    if (shooter && damage > 0) {
+      shooter.stats.hits++;
+      shooter.stats.damage += damage;
+    }
     if (any) this.emit({ type: 'hit', slot, head, kill, damage, friendly: friendly && damage === 0 });
+  }
+
+  /** Damage a practice target or an enemy; returns it (for events) and whether it died. */
+  private damageTarget(ref: Exclude<HitRef, { kind: 'player' }>, dmg: number, slot: number, from: Vec3): { target: Damageable; killed: boolean } {
+    if (ref.kind === 'dummy') {
+      const d = ref.dummy;
+      const killed = d.damage(dmg);
+      return { target: { id: d.id, health: d.health, maxHealth: d.maxHealth, heavy: d.heavy }, killed };
+    }
+    const e = ref.enemy;
+    const killed = e.damage(dmg, slot, from);
+    if (killed) {
+      this.squad.remove(e.id, e.squadId);
+      const p = this.players.get(slot);
+      if (p) p.stats.kills++;
+    }
+    return { target: { id: e.id, health: e.health, maxHealth: e.def.health, heavy: e.def.heavy }, killed };
+  }
+
+  /** Gunfire draws enemies within earshot (throttled per player). */
+  private makeNoise(slot: number, at: Vec3): void {
+    if ((this.noiseIn.get(slot) ?? 0) > 0) return;
+    this.noiseIn.set(slot, 0.4);
+    for (const e of this.enemies) {
+      if (e.alive && Math.hypot(e.pos.x - at.x, e.pos.z - at.z) < HEARING_RANGE) e.alert(slot, { x: at.x, y: at.y - 1.6, z: at.z });
+    }
   }
 
   melee(slot: number, origin: Vec3, dir: Vec3): boolean {
     const shooter = this.players.get(slot);
     const hit = this.world.castRay(new RAPIER.Ray(origin, dir), MELEE.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, shooter?.motor.body);
     const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
-    if (ref?.kind !== 'dummy') return !!hit;
-    const kill = ref.dummy.damage(MELEE.damage);
-    this.emitDamage(slot, ref.dummy, MELEE.damage, false, kill);
-    this.emit({ type: 'hit', slot, head: false, kill, damage: MELEE.damage, friendly: false });
+    if (!ref || ref.kind === 'player') return !!hit;
+    const { target, killed } = this.damageTarget(ref, MELEE.damage, slot, origin);
+    this.emitDamage(slot, target, MELEE.damage, false, killed);
+    this.emit({ type: 'hit', slot, head: false, kill: killed, damage: MELEE.damage, friendly: false });
     return true;
   }
 
-  private emitDamage(slot: number, d: Dummy, amount: number, head: boolean, kill: boolean): void {
-    this.emit({ type: 'damage', slot, target: d.id, amount, health: Math.max(0, d.health), maxHealth: d.maxHealth, head, kill });
+  private emitDamage(slot: number, d: Damageable, amount: number, head: boolean, kill: boolean): void {
+    this.emit({ type: 'damage', slot, target: d.id, amount, health: Math.max(0, d.health), maxHealth: d.maxHealth, head, kill, heavy: d.heavy });
   }
 
   throwGrenade(slot: number, origin: Vec3, dir: Vec3): void {
     this.grenades.throw(slot, origin, dir);
   }
 
+  /**
+   * Frag damage. Players' frags hurt enemies and targets (and players only with
+   * friendly fire on). Enemy frags hurt players only. Walls block the blast.
+   */
   private explode(owner: number, pos: Vec3): void {
     this.emit({ type: 'explosion', pos: { ...pos }, radius: FRAG.radius });
+    const from = { x: pos.x, y: pos.y + 0.15, z: pos.z };
+    const blast = (to: Vec3) => {
+      const dist = Math.hypot(to.x - pos.x, to.y - pos.y, to.z - pos.z);
+      if (dist >= FRAG.radius || !this.clear(from, to)) return 0;
+      return explosionDamage(dist, FRAG.radius, FRAG.innerRadius, FRAG.maxDamage);
+    };
     let damage = 0;
     let kills = 0;
-    for (const d of this.dummies) {
-      if (!d.alive) continue;
-      const c = d.chest;
-      const dist = Math.hypot(c.x - pos.x, c.y - pos.y, c.z - pos.z);
-      if (dist >= FRAG.radius || !this.explosionReaches(pos, c, d)) continue;
-      const dmg = explosionDamage(dist, FRAG.radius, FRAG.innerRadius, FRAG.maxDamage);
-      damage += dmg;
-      const killed = d.damage(dmg);
-      if (killed) kills++;
-      this.emitDamage(owner, d, dmg, false, killed);
+    if (owner >= 0) {
+      for (const d of this.dummies) {
+        if (!d.alive) continue;
+        const dmg = blast(d.chest);
+        if (dmg <= 0) continue;
+        damage += dmg;
+        const { target, killed } = this.damageTarget({ kind: 'dummy', dummy: d, head: false }, dmg, owner, pos);
+        if (killed) kills++;
+        this.emitDamage(owner, target, dmg, false, killed);
+      }
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        const dmg = blast(e.chest);
+        if (dmg <= 0) continue;
+        damage += dmg;
+        const { target, killed } = this.damageTarget({ kind: 'enemy', enemy: e, head: false }, dmg, owner, pos);
+        if (killed) kills++;
+        this.emitDamage(owner, target, dmg, false, killed);
+      }
+    }
+    if (owner < 0 || this.friendlyFire) {
+      for (const p of this.players.values()) {
+        if (p.health.state === 'dead') continue;
+        const s = p.motor.state;
+        const dmg = blast({ x: s.pos.x, y: s.pos.y + Math.min(1.1, s.eyeHeight - 0.4), z: s.pos.z });
+        if (dmg > 0) this.damagePlayer(p, dmg * (owner < 0 ? this.difficulty.damageMult : 1), pos, owner);
+      }
     }
     if (damage > 0) this.emit({ type: 'hit', slot: owner, head: false, kill: kills > 0, damage, friendly: false });
-  }
-
-  /** Walls block blast damage. */
-  private explosionReaches(from: Vec3, to: Vec3, target: Dummy): boolean {
-    const start = { x: from.x, y: from.y + 0.15, z: from.z };
-    const dx = to.x - start.x;
-    const dy = to.y - start.y;
-    const dz = to.z - start.z;
-    const dist = Math.hypot(dx, dy, dz);
-    const hit = this.world.castRay(new RAPIER.Ray(start, { x: dx / dist, y: dy / dist, z: dz / dist }), dist, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
-    if (!hit) return true;
-    const ref = this.hitRefs.get(hit.collider.handle);
-    return ref?.kind === 'dummy' ? ref.dummy === target : ref?.kind === 'player';
   }
 }
 

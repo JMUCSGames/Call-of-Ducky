@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { MOVE } from './player/motor';
 import { DUMMY } from './targets';
+import { ENEMY_ID_BASE } from './events';
+import { EnemyModels } from '../render/enemyModels';
 import type { Renderer } from '../render/renderer';
 import { Effects } from '../render/effects';
 import { computeLayout, verticalFov, type Rect, type SplitLayout, type SplitOrientation } from '../render/layout';
@@ -41,6 +43,13 @@ export class GameView {
   private readonly dummyMeshes: THREE.Group[] = [];
   private readonly dummyFlash: number[] = [];
   private readonly bars: TargetBars;
+  private readonly enemyModels: EnemyModels;
+  /** Tactical-map diamonds for pings (pooled). */
+  private readonly pingMarkers: THREE.Mesh[] = [];
+  private readonly pingGeo = new THREE.OctahedronGeometry(1.1);
+  private readonly projectTmp = new THREE.Vector3();
+  /** Player colors by slot, for ping markers. */
+  private readonly pingColors: string[] = [];
   private readonly grenadeMeshes: THREE.Mesh[] = [];
   private readonly grenadeGeo = new THREE.SphereGeometry(0.07, 8, 6);
   private readonly grenadeMat = new THREE.MeshStandardMaterial({ color: 0x3d4a2f, roughness: 0.7 });
@@ -65,6 +74,37 @@ export class GameView {
     for (const l of ALL_BAR_LAYERS) this.mapCamera.layers.disable(l);
     this.effects = new Effects(scene);
     this.bars = new TargetBars(scene);
+    this.enemyModels = new EnemyModels(scene, MAP_LAYER);
+  }
+
+  /** New mission: drop everything that belonged to the old sim. */
+  reset(): void {
+    this.enemyModels.reset();
+    this.bars.clear();
+    for (const g of this.dummyMeshes) this.scene.remove(g);
+    this.dummyMeshes.length = 0;
+    this.dummyFlash.length = 0;
+    for (const m of this.pingMarkers) m.visible = false;
+  }
+
+  /**
+   * Where a world point lands in a player's viewport: x, y in 0..1 (top-left
+   * origin), or `behind` if it's behind the camera. Null if the player has no view.
+   */
+  project(slot: number, p: { x: number; y: number; z: number }): { x: number; y: number; behind: boolean } | null {
+    const v = this.views.get(slot);
+    if (!v) return null;
+    const q = this.projectTmp.set(p.x, p.y, p.z).project(v.camera);
+    const behind = q.z > 1;
+    // Behind the camera the projection mirrors; flip it so edge arrows point the right way.
+    const sx = behind ? -q.x : q.x;
+    const sy = behind ? -q.y : q.y;
+    return { x: (sx + 1) / 2, y: (1 - sy) / 2, behind };
+  }
+
+  /** The camera a player sees through right now (their own, or a teammate's when spectating). */
+  cameraOf(slot: number): THREE.PerspectiveCamera | null {
+    return this.views.get(slot)?.camera ?? null;
   }
 
   get currentLayout(): SplitLayout {
@@ -73,6 +113,7 @@ export class GameView {
 
   addPlayer(slot: number, color: string): void {
     this.removePlayer(slot);
+    this.pingColors[slot] = color;
     const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
     const len = MOVE.standHeight - 2 * MOVE.radius;
     const bodyMesh = new THREE.Mesh(new THREE.CapsuleGeometry(MOVE.radius, len, 4, 12), mat);
@@ -160,9 +201,11 @@ export class GameView {
     const gl = this.renderer.gl;
     const cam = [...this.views.values()][0]?.camera ?? this.mapCamera;
     this.effects.setWarmup(true);
+    this.enemyModels.setWarmup(true);
     for (const m of this.grenadeMeshes) m.visible = true;
     gl.compile(this.scene, cam);
     this.effects.setWarmup(false);
+    this.enemyModels.setWarmup(false);
     for (const v of this.views.values()) {
       v.viewmodel.setWarmup(true);
       gl.compile(v.viewmodel.scene, v.viewmodel.camera);
@@ -186,9 +229,11 @@ export class GameView {
   handleEvent(e: SimEvent, sim: Sim): void {
     this.effects.handle(e);
     if (e.type === 'damage') {
-      this.bars.hit(e.slot, e.target, e.health, e.maxHealth, e.amount, !!sim.dummies[e.target]?.heavy);
-      this.dummyFlash[e.target] = 0.09;
+      this.bars.hit(e.slot, e.target, e.health, e.maxHealth, e.amount, e.heavy);
+      if (e.target >= ENEMY_ID_BASE) this.enemyModels.hit(e.target);
+      else this.dummyFlash[e.target] = 0.09;
     }
+    if (e.type === 'shot' && e.enemy !== undefined) this.enemyModels.muzzle(e.enemy);
     if (e.type === 'shot') {
       const v = this.views.get(e.slot);
       const p = sim.players.get(e.slot);
@@ -202,13 +247,25 @@ export class GameView {
       const p = sim.players.get(v.slot);
       if (p) this.syncPlayer(v, p, alpha, dt);
     }
+    // Spectators look over a living teammate's shoulder (after everyone's own camera is placed).
+    for (const v of this.views.values()) {
+      const p = sim.players.get(v.slot);
+      if (p?.health.state === 'dead') this.spectate(v, sim);
+    }
     this.syncDummies(sim, alpha, dt);
+    this.enemyModels.sync(sim.enemies, alpha, dt);
+    this.syncPings(sim);
     this.syncGrenades(sim, alpha);
     this.effects.update(dt);
     const barPos = new THREE.Vector3();
     this.bars.update(
       dt,
       (id) => {
+        if (id >= ENEMY_ID_BASE) {
+          const e = sim.enemy(id);
+          if (!e || e.deadFor > 0.6) return null;
+          return this.enemyModels.anchor(id, barPos);
+        }
         const g = this.dummyMeshes[id];
         const d = sim.dummies[id];
         // Keep the (empty) bar up while a killed target falls, then hide it.
@@ -281,8 +338,11 @@ export class GameView {
     // Look uses the latest state (not interpolated) to keep aim latency minimal.
     const yaw = b.yaw + w.recoilYaw;
     const pitch = b.pitch + w.recoilPitch;
+    const downed = p.health.state === 'downed';
+    const dead = p.health.state === 'dead';
     v.camera.position.set(x, y + eye, z);
-    v.camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    // A slight roll while downed sells "on the ground".
+    v.camera.rotation.set(pitch, yaw, downed ? 0.18 : 0, 'YXZ');
 
     // FOV: layout-aware base, narrowed by ADS zoom.
     const base = verticalFov(v.camera.aspect, this.fov);
@@ -292,10 +352,19 @@ export class GameView {
 
     v.body.position.set(x, y, z);
     v.body.rotation.y = b.yaw;
-    // Squash the capsule to match the current eye height (crouch), feet on the ground.
-    const height = MOVE.standHeight * (eye / MOVE.standEye);
-    v.bodyMesh.scale.y = height / MOVE.standHeight;
-    v.bodyMesh.position.y = height / 2;
+    v.body.visible = !dead;
+    if (downed) {
+      // Lying on the ground, facing the way they crawl.
+      v.bodyMesh.scale.y = 1;
+      v.bodyMesh.rotation.x = -Math.PI / 2 + 0.25;
+      v.bodyMesh.position.y = MOVE.radius + 0.05;
+    } else {
+      // Squash the capsule to match the current eye height (crouch), feet on the ground.
+      const height = MOVE.standHeight * (eye / MOVE.standEye);
+      v.bodyMesh.rotation.x = 0;
+      v.bodyMesh.scale.y = height / MOVE.standHeight;
+      v.bodyMesh.position.y = height / 2;
+    }
 
     v.viewmodel.update(
       {
@@ -308,12 +377,45 @@ export class GameView {
         grounded: b.grounded,
         lookYaw: angleDelta(yaw, v.lastYaw),
         lookPitch: pitch - v.lastPitch,
-        hidden: w.def.scope && w.ads > 0.85,
+        hidden: dead || (w.def.scope && w.ads > 0.85),
       },
       dt,
     );
     v.lastYaw = yaw;
     v.lastPitch = pitch;
+  }
+
+  /** Dead until the next wave: watch over the shoulder of the first teammate still in the fight. */
+  private spectate(v: PlayerView, sim: Sim): void {
+    const others = [...sim.players.values()].filter((q) => q.slot !== v.slot && q.health.state !== 'dead');
+    const q = others.find((o) => o.health.state === 'up') ?? others[0];
+    const src = q ? this.views.get(q.slot)?.camera : null;
+    if (!q || !src) return;
+    const yaw = q.motor.state.yaw;
+    // Behind and above their eye, looking where they look. Higher and further back
+    // when they're lying downed, so their body doesn't fill the screen.
+    const downed = q.health.state === 'downed';
+    const back = downed ? 3.2 : 2.4;
+    v.camera.position.set(src.position.x + Math.sin(yaw) * back, src.position.y + (downed ? 1.8 : 0.6), src.position.z + Math.cos(yaw) * back);
+    v.camera.rotation.set(downed ? -0.45 : q.motor.state.pitch * 0.6 - 0.12, yaw, 0, 'YXZ');
+  }
+
+  /** Pings on the tactical map (viewports show them as HUD markers instead). */
+  private syncPings(sim: Sim): void {
+    const list = sim.pings.list;
+    while (this.pingMarkers.length < list.length) {
+      const m = new THREE.Mesh(this.pingGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      m.layers.set(MAP_LAYER);
+      this.scene.add(m);
+      this.pingMarkers.push(m);
+    }
+    this.pingMarkers.forEach((m, i) => {
+      const p = list[i];
+      m.visible = !!p;
+      if (!p) return;
+      m.position.set(p.pos.x, 7, p.pos.z);
+      (m.material as THREE.MeshBasicMaterial).color.set(this.pingColors[p.slot] ?? 0xffffff);
+    });
   }
 
   private syncDummies(sim: Sim, alpha: number, dt: number): void {

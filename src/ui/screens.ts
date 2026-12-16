@@ -31,6 +31,7 @@ export class LobbyScreen extends Screen {
     canStart: boolean,
     startHint: string,
     soundOn: boolean,
+    mode: { name: string; detail: string; prev: string; next: string },
   ): void {
     const cards = slots
       .slice(0, MAX_PLAYERS)
@@ -46,6 +47,7 @@ export class LobbyScreen extends Screen {
     this.el.innerHTML = `
       <h1 class="logo"><img src="${import.meta.env.BASE_URL}logo.png" alt="Call of Ducky" /></h1>
       <div class="slots">${cards}</div>
+      <div class="mode"><b>${esc(mode.prev)}</b> <span>${esc(mode.name)}</span> <b>${esc(mode.next)}</b><small>${esc(mode.detail)}</small></div>
       <div class="footer">${canStart ? `Press <b>${esc(startHint)}</b> to start` : 'Waiting for players…'}</div>
       ${soundOn ? '' : '<div class="sub">Sound is off until you click or press a key.</div>'}
       <div class="sub">Controller not showing up? Press any button on it. Open <code>?debug=pads</code> to inspect controllers.</div>`;
@@ -64,4 +66,36 @@ export class PauseScreen extends Screen {
 
 function esc(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}
+
+export interface ResultRow {
+  color: string;
+  name: string;
+  kills: number;
+  downs: number;
+  revives: number;
+  deaths: number;
+  /** Hits / shots, 0..1. */
+  accuracy: number;
+}
+
+/** End of an arena run: won or failed, time, and per-player stats. */
+export class ResultsScreen extends Screen {
+  constructor() {
+    super('results');
+  }
+
+  render(won: boolean, summary: string, rows: ResultRow[], hints: string): void {
+    const body = rows
+      .map(
+        (r) =>
+          `<tr><td style="color:${r.color}">${esc(r.name)}</td><td>${r.kills}</td><td>${r.revives}</td><td>${r.downs}</td><td>${r.deaths}</td><td>${Math.round(r.accuracy * 100)}%</td></tr>`,
+      )
+      .join('');
+    this.el.innerHTML = `
+      <h1 class="${won ? 'won' : 'failed'}">${won ? 'ARENA CLEARED' : 'MISSION FAILED'}</h1>
+      <p>${esc(summary)}</p>
+      <table><tr><th></th><th>Kills</th><th>Revives</th><th>Downed</th><th>Bled out</th><th>Accuracy</th></tr>${body}</table>
+      <p>${hints}</p>`;
+  }
 }
