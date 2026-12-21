@@ -21,12 +21,17 @@ import { Btn } from './input/buttons';
 import { Act, EMPTY_COMMAND, type PlayerCommand } from './input/command';
 import { GamepadManager } from './input/gamepadManager';
 import { glyph } from './input/glyphs';
-import { aimAssistName } from './input/settings';
 import { PLAYER_COLORS, PlayerSlots, type Slot } from './input/slots';
 import { BotSource, KeyboardMouseSource, PadSource, type InputSource } from './input/sources';
 import type { Renderer } from './render/renderer';
 import { Hud, type HudMarker, type HudPlayer } from './ui/hud';
-import { LobbyScreen, PauseScreen, ResultsScreen } from './ui/screens';
+import { LobbyScreen, MenuScreen, PauseScreen, ResultsScreen } from './ui/screens';
+import { QUALITY_NAMES, loadGameSettings, saveGameSettings, type GameSettings } from './ui/gameSettings';
+import { Menu, type MenuNav, type MenuResult } from './ui/menu';
+import { settingsMenu } from './ui/settingsMenu';
+import { loadInputSettings, saveInputSettings } from './input/settings';
+import { DynamicResolution } from './render/dynamicResolution';
+import { FrameBench } from './debug/bench';
 import { GREYBOX } from './world/greybox';
 import { buildLevelData, buildLevelVisuals, disposeLevelVisuals, type LevelSpec, type LevelVisuals } from './world/levelSpec';
 import type { LevelData } from './world/level';
@@ -86,6 +91,21 @@ export class App {
   private readonly lobby = new LobbyScreen();
   private readonly pause = new PauseScreen();
   private readonly results = new ResultsScreen();
+  private readonly menuScreen = new MenuScreen();
+  /** Open menus, innermost last. `owner` is the slot driving it (null = anyone). */
+  private menus: { menu: Menu; owner: number | null }[] = [];
+  /** Shared settings (PLAN.md §9 "Global"), saved in the browser. */
+  private readonly settings: GameSettings = loadGameSettings();
+  private readonly dynRes = new DynamicResolution();
+  private readonly safeGuide = document.createElement('div');
+  private readonly fpsEl = document.createElement('div');
+  private fpsTime = 0;
+  private fpsFrames = 0;
+  private menuNote = '';
+  /** The player whose input the menu is acting on this frame. */
+  private menuActor: Slot | null = null;
+  /** `?bench`: a timed run with bots, then a frame-time report. */
+  private bench: { run: FrameBench; el: HTMLDivElement; players: number; reported: boolean } | null = null;
   private readonly loop: GameLoop;
   private readonly debug: DebugOverlay;
   private readonly lobbyCamera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 300);
@@ -129,6 +149,10 @@ export class App {
     // tried too (beforeFrame) since some browsers accept them.
     for (const type of ['keydown', 'pointerdown'] as const) window.addEventListener(type, () => this.sfx.resume());
     this.addDebugControls();
+    this.safeGuide.className = 'safe-guide';
+    this.fpsEl.className = 'fps-counter';
+    document.body.append(this.safeGuide, this.fpsEl);
+    this.applySettings();
 
     const params = new URLSearchParams(location.search);
     // ?bots=N fills slots with wandering placeholder players (for 3–4P perf testing).
@@ -153,6 +177,7 @@ export class App {
       }
     });
     this.setState('lobby');
+    if (params.has('bench')) this.startBench(params);
   }
 
   start(): void {
@@ -274,14 +299,88 @@ export class App {
       this.updateHud(frameSeconds);
     }
     this.frameEvents.length = 0;
+    if (this.settings.dynamicResolution && this.state === 'playing' && this.dynRes.update(frameSeconds)) this.view.setResolutionScale(this.dynRes.scale);
+    this.updateFps(frameSeconds);
+    if (this.bench && this.state === 'playing') this.updateBench(frameSeconds);
     this.debug.update(frameSeconds);
     this.kbm.endFrame();
+  }
+
+  /**
+   * `?bench=N` (default 4): N bots play the arena on Hardmode, invulnerable,
+   * for 30 s after a 3 s warm-up; then a report of the frame times. Dynamic
+   * resolution is off unless `&dynres=1`, so the numbers are the preset's.
+   */
+  private startBench(params: URLSearchParams): void {
+    const players = Math.max(1, Math.min(4, Number(params.get('bench')) || 4));
+    for (const s of [...this.slots.active]) this.slots.leave(s.index);
+    for (let i = 0; i < players; i++) this.addBot();
+    this.modeIndex = MODES.findIndex((m) => m.kind === 'arena');
+    if (!params.has('difficulty')) this.diffIndex = DIFFICULTY_ORDER.indexOf('hardmode');
+    if (params.get('dynres') !== '1') {
+      this.settings.dynamicResolution = false;
+      this.applySettings();
+    }
+    const el = document.createElement('div');
+    el.className = 'bench-report';
+    document.body.append(el);
+    this.bench = { run: new FrameBench(3, 30), el, players, reported: false };
+    this.startMission();
+    this.sim.players.forEach((p) => (p.health.grace = 1e9));
+  }
+
+  private updateBench(frameSeconds: number): void {
+    const b = this.bench!;
+    this.sim.players.forEach((p) => (p.health.grace = 1e9));
+    b.run.add(frameSeconds);
+    const size = this.renderer.drawingBufferSize;
+    const setup = `${b.players}P · ${QUALITY_NAMES[this.settings.quality]} · ${size.x}×${size.y} · ${this.view.viewRects().length} views`;
+    if (!b.run.done) {
+      b.el.textContent = `Benchmark ${setup} · ${Math.round(b.run.progress * 100)}%`;
+      return;
+    }
+    if (b.reported) return;
+    b.reported = true;
+    const r = b.run.summary();
+    const target = b.players <= 2 ? 60 : 30;
+    const pass = r.avgFps >= target * 0.97 && r.low1Fps >= target * 0.75;
+    const lines = [
+      `Benchmark ${setup}`,
+      `${r.avgFps.toFixed(1)} fps average · ${r.low1Fps.toFixed(1)} fps 1% low`,
+      `95th percentile ${r.p95Ms.toFixed(1)} ms · worst ${r.worstMs.toFixed(1)} ms · ${(r.slowShare * 100).toFixed(1)}% of frames over 20 ms`,
+      `${pass ? 'PASS' : 'BELOW TARGET'}: target ${target} fps for ${b.players}P (PLAN.md §0)`,
+    ];
+    b.el.innerHTML = lines.map((l, i) => (i === 0 ? `<b>${escHtml(l)}</b>` : escHtml(l))).join('<br>');
+    b.el.classList.add(pass ? 'pass' : 'fail');
+    console.info(`[bench] ${lines.join(' | ')}`, r);
+  }
+
+  private updateFps(frameSeconds: number): void {
+    if (!this.settings.showFps) return;
+    this.fpsTime += frameSeconds;
+    this.fpsFrames++;
+    if (this.fpsTime < 0.5) return;
+    const fps = this.fpsFrames / this.fpsTime;
+    this.fpsTime = this.fpsFrames = 0;
+    const h = this.renderer.drawingBufferSize.y;
+    this.fpsEl.textContent = `${Math.round(fps)} fps · ${h}p${this.settings.dynamicResolution ? ` · dyn ${Math.round(this.dynRes.scale * 100)}%` : ''}`;
   }
 
   // ---------------------------------------------------------------- lobby
 
   private updateLobby(dt: number): void {
     this.lobbyTime += dt;
+
+    // Settings open: only its owner drives it; the lobby waits.
+    if (this.menus.length > 0) {
+      this.driveMenus();
+      return;
+    }
+    const opener = this.slots.active.find((s) => s.source.kind !== 'bot' && s.source.settingsPressed());
+    if (opener) {
+      this.openSettings(opener);
+      return;
+    }
 
     // Start: any joined human presses Start / Enter (checked before joins so
     // the press that joins keyboard doesn't also start the game).
@@ -297,9 +396,9 @@ export class App {
     // Join: unbound pad presses A or Start; keyboard presses Enter.
     for (const pad of this.pads.pads.values()) {
       if (this.slots.isBound(pad)) continue;
-      if (pad.justPressed(Btn.South) || pad.justPressed(Btn.Start)) this.slots.join(new PadSource(pad));
+      if (pad.justPressed(Btn.South) || pad.justPressed(Btn.Start)) this.joinWithSettings(new PadSource(pad));
     }
-    if (!this.slots.active.some((s) => s.source === this.kbm) && this.kbm.joinPressed()) this.slots.join(this.kbm);
+    if (!this.slots.active.some((s) => s.source === this.kbm) && this.kbm.joinPressed()) this.joinWithSettings(this.kbm);
 
     this.handleAssistInput();
 
@@ -359,6 +458,7 @@ export class App {
                   ff: this.difficulty.friendlyFire,
                 },
           theme: { name: this.theme.name, blurb: this.theme.blurb, key: pad ? glyph(pad.profile.kind, Btn.North) : 'R' },
+          settingsKey: pad ? glyph(pad.profile.kind, Btn.West) : 'Tab',
         },
         this.lobbyRoleCards(),
       );
@@ -384,6 +484,7 @@ export class App {
       if (!dir) continue;
       const max = ASSIST_LEVELS.length - 1;
       slot.settings.aimAssistLevel = Math.max(0, Math.min(max, slot.settings.aimAssistLevel + dir));
+      saveInputSettings(deviceKey(slot.source), slot.settings);
     }
   }
 
@@ -451,44 +552,230 @@ export class App {
           return;
         }
       }
-      if (lost.length > 0 || this.slots.active.some((s) => s.source.pausePressed())) this.setState('paused');
+      const pauser = this.slots.active.find((s) => s.source.pausePressed());
+      if (lost.length > 0 || pauser) {
+        this.setState('paused');
+        if (lost.length === 0) this.openPauseMenu();
+      }
       return;
     }
 
-    // Paused.
-    this.handleAssistInput();
-    if (this.slots.active.some((s) => s.source.backPressed())) {
-      this.endMission();
+    // Paused with a controller missing: wait for it (the menu comes back after).
+    if (lost.length > 0) {
+      this.closeMenus();
+      const lines = [
+        `Reconnect the controller for ${lost.map((s) => `Player ${s.index + 1}`).join(', ')}.`,
+        'Or press any button on another controller to take over.',
+      ];
+      const sig = lines.join();
+      if (sig !== this.pauseSignature) {
+        this.pauseSignature = sig;
+        this.pause.show(true);
+        this.pause.render('CONTROLLER DISCONNECTED', lines);
+      }
       return;
     }
-    if (lost.length === 0 && this.slots.active.some((s) => s.source.pausePressed())) {
-      this.setState('playing');
+    if (this.pauseSignature) {
+      this.pauseSignature = '';
+      this.pause.show(false);
+    }
+    if (this.menus.length === 0) this.openPauseMenu();
+    // Start / P resumes from anywhere in the pause menus (unless a menu used the press).
+    const used = this.driveMenus();
+    if (this.state === 'paused' && !used && this.slots.active.some((s) => s.source.pausePressed())) this.resume();
+  }
+
+  // ---------------------------------------------------------------- menus
+
+  private joinWithSettings(source: InputSource): void {
+    const slot = this.slots.join(source);
+    if (slot) slot.settings = loadInputSettings(deviceKey(source));
+  }
+
+  /** Feed this frame's menu input to the innermost menu. Returns true if anything happened. */
+  private driveMenus(): boolean {
+    const top = this.menus[this.menus.length - 1];
+    if (!top) return false;
+    let result: MenuResult = null;
+    let changeDir = 0;
+    for (const slot of this.slots.active) {
+      // Read every player's input each frame (keeps key-repeat state fresh), act on the owner's.
+      const nav: MenuNav = slot.source.menuNav();
+      if (result || (top.owner !== null && slot.index !== top.owner)) continue;
+      this.menuActor = slot;
+      result = top.menu.nav(nav);
+      changeDir = nav.dx || 1;
+    }
+    switch (result) {
+      case 'moved':
+        this.sfx.menuMove();
+        break;
+      case 'changed':
+        this.sfx.menuChange(changeDir);
+        break;
+      case 'activated':
+        this.sfx.menuConfirm();
+        break;
+      case 'back':
+        this.sfx.menuBack();
+        this.popMenu();
+        break;
+    }
+    this.renderMenu();
+    return result !== null;
+  }
+
+  private pushMenu(menu: Menu, owner: number | null): void {
+    this.menus.push({ menu, owner });
+    this.menuNote = '';
+    this.menuScreen.invalidate();
+    this.menuScreen.show(true);
+    this.renderMenu();
+  }
+
+  private popMenu(): void {
+    const closed = this.menus.pop();
+    this.menuNote = '';
+    if (this.menus.length === 0) {
+      this.menuScreen.show(false);
+      this.safeGuide.classList.remove('on');
+      // Backing out of the top pause menu resumes the game.
+      if (this.state === 'paused' && closed) this.resume();
       return;
     }
-    const lines =
-      lost.length > 0
-        ? [
-            `Reconnect the controller for ${lost.map((s) => `Player ${s.index + 1}`).join(', ')}.`,
-            'Or press any button on another controller to take over.',
-          ]
-        : [
-            ...(this.sim.run ? [`<b>${this.mode.name}</b> · ${this.difficulty.name}`] : []),
-            '<b>Start</b> / <b>Menu</b> / <b>+</b> to resume',
-            '<b>View</b> / <b>Back</b> / <b>−</b> to leave the mission',
-            `<span style="opacity:.75">RT fire · LT aim · X reload · hold X revive / ammo · Y swap · RB ${this.theme.words.grenade.toLowerCase()} · D-pad ▲ ping · RS melee · LS sprint</span>`,
-            '<span style="opacity:.6">Keyboard: P to resume, Backspace to leave · F revive · Q ping</span>',
-          ];
-    if (lost.length === 0) {
-      const rows = this.slots.active
-        .filter((s) => s.source.kind === 'pad')
-        .map((s) => `<span style="color:${s.color};font-weight:700">P${s.index + 1}</span> aim assist: <b>◀ ${aimAssistName(s.settings)} ▶</b>`);
-      if (rows.length) lines.push(`${rows.join(' &nbsp; ')}<br><small>Each player: D-pad left/right to change your own</small>`);
+    this.menuScreen.invalidate();
+    this.renderMenu();
+  }
+
+  private closeMenus(): void {
+    this.menus = [];
+    this.menuScreen.show(false);
+    this.safeGuide.classList.remove('on');
+  }
+
+  private renderMenu(): void {
+    const top = this.menus[this.menus.length - 1];
+    if (!top) return;
+    const owner = top.owner !== null ? this.slots.slots[top.owner] : null;
+    const src = owner?.source ?? this.slots.active.find((s) => s.source.kind !== 'bot')?.source;
+    const pad = src instanceof PadSource ? src.pad : null;
+    const ok = pad ? glyph(pad.profile.kind, Btn.South) : 'Enter';
+    const back = pad ? glyph(pad.profile.kind, Btn.East) : 'Esc';
+    const footer = `<b>${pad ? 'D-pad' : '↑ ↓'}</b> choose · <b>${pad ? '◀ ▶' : '← →'}</b> change · <b>${ok}</b> select · <b>${back}</b> back`;
+    this.menuScreen.render(top.menu, {
+      owner: owner ? { name: `P${owner.index + 1} · ${owner.source.label}`, color: owner.color } : undefined,
+      footer,
+      note: this.menuNote,
+    });
+    this.safeGuide.classList.toggle('on', top.menu.current?.label === 'TV safe area');
+  }
+
+  private openPauseMenu(): void {
+    const items = [
+      { label: 'Resume', activate: () => this.resume() },
+      {
+        label: 'Settings',
+        activate: () => {
+          // Whoever pressed A owns the settings menu (their controls are the ones shown).
+          const who = this.menuActor ?? this.slots.active[0];
+          if (who) this.openSettings(who);
+        },
+      },
+      { label: 'Controls', activate: () => this.pushMenu(this.controlsMenu(), null) },
+      {
+        label: 'Leave mission',
+        activate: () =>
+          this.pushMenu(
+            new Menu('LEAVE THE MISSION?', [
+              { label: 'Keep playing', activate: () => this.popMenu() },
+              { label: 'Leave to the lobby', activate: () => this.endMission(), hint: 'Progress in this run is lost.' },
+            ]),
+            null,
+          ),
+      },
+    ];
+    const title = this.sim.run ? `PAUSED · ${this.mode.name.toUpperCase()}` : 'PAUSED';
+    this.pushMenu(new Menu(title, items), null);
+  }
+
+  private controlsMenu(): Menu {
+    const g = this.theme.words.grenade.toLowerCase();
+    const row = (label: string, pad: string, keys: string) => ({ label, value: () => `${pad}   ·   ${keys}` });
+    return new Menu('CONTROLS', [
+      { ...row('Move / look', 'Sticks', 'WASD / mouse'), section: 'Controller · keyboard' },
+      row('Fire / aim', 'RT / LT', 'Mouse buttons'),
+      row('Reload · hold: revive, ammo, use', 'X', 'R · F'),
+      row('Swap weapon', 'Y', 'E'),
+      row(`Throw ${g}`, 'RB', 'G'),
+      row('Ping', 'D-pad ▲', 'Q'),
+      row('Jump · crouch', 'A · B', 'Space · C'),
+      row('Sprint · melee', 'L3 · R3', 'Shift · V'),
+      row('Pause', 'Start', 'P / Esc'),
+    ]);
+  }
+
+  private openSettings(slot: Slot): void {
+    const key = deviceKey(slot.source);
+    const menu = settingsMenu({
+      playerName: `P${slot.index + 1}`,
+      device: slot.source.kind === 'pad' ? 'pad' : 'kbm',
+      player: slot.settings,
+      game: this.settings,
+      hooks: {
+        player: () => saveInputSettings(key, slot.settings),
+        game: () => {
+          saveGameSettings(this.settings);
+          this.applySettings();
+        },
+        fullscreen: {
+          get: () => !!document.fullscreenElement,
+          toggle: () => this.toggleFullscreen(),
+        },
+        done: () => this.popMenu(),
+      },
+    });
+    this.pushMenu(menu, slot.index);
+  }
+
+  private toggleFullscreen(): void {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+      return;
     }
-    const sig = lines.join();
-    if (sig !== this.pauseSignature) {
-      this.pauseSignature = sig;
-      this.pause.render(lost.length > 0 ? 'CONTROLLER DISCONNECTED' : 'PAUSED', lines);
+    // Browsers only allow fullscreen from a key press or click, not a controller button.
+    const req = document.documentElement.requestFullscreen?.();
+    if (!req) {
+      this.menuNote = 'Fullscreen isn’t available here. Use the browser’s own fullscreen (F11, or ⌃⌘F on a Mac).';
+      return;
     }
+    req.catch(() => {
+      this.menuNote = 'The browser only allows fullscreen from the keyboard or mouse: press Enter on this item, or F11 (⌃⌘F on a Mac).';
+      this.renderMenu();
+    });
+  }
+
+  private resume(): void {
+    this.closeMenus();
+    this.setState('playing');
+  }
+
+  /** Push the shared settings to everything that uses them. */
+  private applySettings(): void {
+    const g = this.settings;
+    this.sfx.setVolume(g.volume);
+    this.sfx.setUiVolume(g.uiVolume);
+    this.view.setOrientation(g.split);
+    this.view.fov = g.fov;
+    this.view.setQualityLevel(g.quality);
+    if (!g.dynamicResolution) {
+      this.dynRes.reset();
+      this.view.setResolutionScale(1);
+    }
+    this.hud.safeArea = g.safeArea;
+    const root = document.documentElement.style;
+    root.setProperty('--safe', String(g.safeArea));
+    root.setProperty('--ui-scale', String(g.hudScale));
+    this.fpsEl.style.display = g.showFps ? 'block' : 'none';
   }
 
   private showResults(): void {
@@ -828,6 +1115,7 @@ export class App {
         break;
       case 'message':
         this.radio.unshift({ text: soften(this.theme, e.text), left: e.seconds, slot: e.slot });
+        this.sfx.radio();
         break;
       case 'objective':
         if (e.phase === 'complete') this.sfx.wave(true);
@@ -883,7 +1171,8 @@ export class App {
           const strength = Math.max(0, 1 - d / 18);
           if (strength > 0) this.rumble(p.slot, strength, strength * 0.8, 350);
         }
-        this.sfx.explosion(0, Math.max(0.25, 1 - nearest / 40));
+        // World sound: heard by the nearest player, panned to their side (PLAN.md §7).
+        this.sfx.explosion(this.panFor(this.nearestPlayer(e.pos).slot), Math.max(0.25, 1 - nearest / 40));
         break;
       }
     }
@@ -908,13 +1197,15 @@ export class App {
   private rumble(slot: number, strong: number, weak: number, ms: number): void {
     const src = this.slots.slots[slot]?.source;
     // PadState.rumble checks for a vibration actuator and does nothing without one.
-    if (src instanceof PadSource) src.pad?.rumble(strong, weak, ms);
+    if (src instanceof PadSource && this.slots.slots[slot]?.settings.rumble) src.pad?.rumble(strong, weak, ms);
   }
 
   private setState(state: State): void {
     this.state = state;
+    if (state !== 'paused' && state !== 'lobby') this.closeMenus();
+    if (state === 'lobby') this.closeMenus();
     this.lobby.show(state === 'lobby');
-    this.pause.show(state === 'paused');
+    this.pause.show(false);
     this.results.show(state === 'results');
     this.hud.setVisible(state === 'playing' || state === 'paused');
     this.pauseSignature = '';
@@ -930,16 +1221,25 @@ export class App {
 
   private addDebugControls(): void {
     const f = this.debug.gui.addFolder('Split screen');
-    const opts = { orientation: this.view.orientation, fov: this.view.fov, safeArea: this.hud.safeArea };
-    f.add(opts, 'orientation', ['horizontal', 'vertical']).name('2P split').onChange((v: 'horizontal' | 'vertical') => this.view.setOrientation(v));
-    f.add(opts, 'fov', 60, 110, 1).name('FOV (16:9 horiz.)').onChange((v: number) => (this.view.fov = v));
-    f.add(opts, 'safeArea', 0, 0.1, 0.005).name('TV safe area').onChange((v: number) => (this.hud.safeArea = v));
+    // Same values as the Settings menu.
+    const apply = () => {
+      saveGameSettings(this.settings);
+      this.applySettings();
+    };
+    f.add(this.settings, 'split', ['horizontal', 'vertical']).name('2P split').onChange(apply);
+    f.add(this.settings, 'fov', 60, 110, 1).name('FOV (16:9 horiz.)').onChange(apply);
+    f.add(this.settings, 'safeArea', 0, 0.1, 0.005).name('TV safe area').onChange(apply);
     f.add({ addBot: () => this.state === 'lobby' && this.addBot() }, 'addBot').name('Add bot (lobby only)');
     const g = this.debug.gui.addFolder('Missions');
     g.add({ skip: () => this.sim.run?.current && (this.sim.run.current.complete = () => true) }, 'skip').name('Complete current objective');
     g.add({ god: () => this.sim.players.forEach((p) => (p.health.grace = 1e9)) }, 'god').name('Players invulnerable (this run)');
     g.add({ skip: () => this.sim.enemies.forEach((e) => e.damage(1e6, -1, e.pos) && this.sim.squad.remove(e.id, e.squadId)) }, 'skip').name('Kill all enemies');
   }
+}
+
+/** Where a player's settings are remembered: per controller model, or keyboard + mouse. */
+function deviceKey(src: InputSource): string {
+  return src instanceof PadSource ? `pad:${src.pad?.id ?? 'unknown'}` : src.kind;
 }
 
 function startGlyph(src: InputSource): string {

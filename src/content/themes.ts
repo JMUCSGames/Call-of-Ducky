@@ -26,7 +26,7 @@ export interface ThemePalette {
 }
 
 /** Procedural textures (render/textures.ts), mapped in world space. */
-export type TextureKind = 'bathFloor' | 'subwayTile';
+export type TextureKind = 'bathFloor' | 'subwayTile' | 'cast' | 'ground' | 'wood' | 'studs' | 'blocks' | 'turf' | 'arena';
 
 /** How a character is built: `toy` = one plastic color plus a little stand. */
 export type FigureStyle = 'soldier' | 'toy' | 'paint';
@@ -112,8 +112,8 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
     name: 'Classic',
     blurb: 'Modern military.',
     palette: CLASSIC_PALETTE,
-    grid: [0x5f6a52, 0x6e7a60],
-    textures: {},
+    grid: null,
+    textures: { floor: 'ground', wall: 'cast', concrete: 'cast', crate: 'wood', sand: 'ground', ramp: 'cast' },
     roughness: 0.95,
     bathroomProps: false,
     figure: 'soldier',
@@ -160,8 +160,8 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
       water: 0x4aa3df,
     },
     sky: 0xe9dcc4, // bedroom wall
-    grid: [0x5d8a3c, 0x66933f],
-    textures: {},
+    grid: null,
+    textures: { floor: 'studs', wall: 'blocks', concrete: 'blocks', crate: 'wood' },
     roughness: 0.6,
     bathroomProps: false,
     figure: 'toy',
@@ -208,8 +208,8 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
       water: 0x48c6ef,
     },
     sky: 0x9ed8ff,
-    grid: [0x7fbf4c, 0x86c750],
-    textures: {},
+    grid: null,
+    textures: { floor: 'turf', wall: 'arena', concrete: 'arena' },
     roughness: 0.7,
     bathroomProps: false,
     figure: 'paint',

@@ -9,6 +9,7 @@ import type { Renderer } from '../render/renderer';
 import { Effects } from '../render/effects';
 import { computeLayout, verticalFov, type Rect, type SplitLayout, type SplitOrientation } from '../render/layout';
 import { qualityFor, type QualityPreset } from '../render/quality';
+import type { QualityLevel } from '../ui/gameSettings';
 import { ALL_BAR_LAYERS, TargetBars, barLayer } from '../render/targetBars';
 import { Viewmodel } from '../render/viewmodel';
 import type { LevelVisuals } from '../world/levelSpec';
@@ -66,6 +67,9 @@ export class GameView {
   private blink = 0;
   private layout: SplitLayout = computeLayout(1);
   private quality: QualityPreset = qualityFor(1);
+  private qualityLevel: QualityLevel = 'auto';
+  /** Dynamic resolution's multiplier on the preset's render scale. */
+  private resolutionScale = 1;
   orientation: SplitOrientation = 'horizontal';
   /** Horizontal FOV on a full 16:9 screen, degrees. */
   fov = 90;
@@ -176,13 +180,11 @@ export class GameView {
     // Third-person gun stub so teammates can see where you're pointing.
     const gun = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.6), dark);
     gun.position.set(0.22, 0.2, -0.38);
-    const parts: THREE.Object3D[] = [visor, gun];
+    const parts: THREE.Object3D[] = [visor, gun, ...headgear(slot, mat, len / 2 + 0.12)];
     if (toy) {
-      const helmet = new THREE.Mesh(new THREE.SphereGeometry(MOVE.radius * 1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
-      helmet.position.y = len / 2 + 0.12;
       const base = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.05, 0.75), mat);
       base.position.y = -(len / 2 + MOVE.radius) + 0.025;
-      parts.push(helmet, base);
+      parts.push(base);
     } else if (t.gun.extra === 'hopper') {
       const hopper = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat);
       hopper.position.set(0.22, 0.32, -0.3);
@@ -234,13 +236,31 @@ export class GameView {
   private relayout(): void {
     const n = this.views.size;
     this.layout = computeLayout(n, this.orientation);
-    this.applyQuality(qualityFor(n));
+    this.applyQuality(qualityFor(n, this.qualityLevel));
+  }
+
+  setQualityLevel(level: QualityLevel): void {
+    if (level === this.qualityLevel) return;
+    this.qualityLevel = level;
+    this.applyQuality(qualityFor(this.views.size, level));
+  }
+
+  /** Dynamic resolution: scale the preset's render resolution (1 = as the preset says). */
+  setResolutionScale(scale: number): void {
+    if (scale === this.resolutionScale) return;
+    this.resolutionScale = scale;
+    this.renderer.setRenderScale(this.quality.renderScale * scale);
+  }
+
+  /** Viewports' internal resolution as a fraction of 1080p-capped native (for the FPS counter). */
+  get effectiveRenderScale(): number {
+    return this.quality.renderScale * this.resolutionScale;
   }
 
   private applyQuality(q: QualityPreset): void {
     const changed = q.shadowMapSize !== this.quality.shadowMapSize;
     this.quality = q;
-    this.renderer.setRenderScale(q.renderScale);
+    this.renderer.setRenderScale(q.renderScale * this.resolutionScale);
     const sun = this.level.sun;
     sun.castShadow = q.shadows;
     if (changed) {
@@ -617,6 +637,49 @@ export class GameView {
       m.visible = !!g;
       if (g) m.position.set(g.prev.x + (g.pos.x - g.prev.x) * alpha, g.prev.y + (g.pos.y - g.prev.y) * alpha, g.prev.z + (g.pos.z - g.prev.z) * alpha);
     });
+  }
+}
+
+/**
+ * Each player wears something different, so teammates are told apart by
+ * shape as well as color (PLAN.md §8, colorblind-safe): P1 a helmet, P2 a
+ * wide-brim hat, P3 a cap with a long bill, P4 a radio pack with an antenna.
+ * `top` is the height of the top of the head.
+ */
+function headgear(slot: number, mat: THREE.Material, top: number): THREE.Object3D[] {
+  const r = MOVE.radius;
+  switch (slot % 4) {
+    case 0: {
+      const helmet = new THREE.Mesh(new THREE.SphereGeometry(r * 1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
+      helmet.position.y = top;
+      return [helmet];
+    }
+    case 1: {
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.9, r * 1.9, 0.035, 16), mat);
+      brim.position.y = top + 0.04;
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r * 1.05, 0.2, 12), mat);
+      crown.position.y = top + 0.14;
+      return [brim, crown];
+    }
+    case 2: {
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(r * 1.05, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
+      cap.position.y = top;
+      cap.scale.y = 0.7;
+      const bill = new THREE.Mesh(new THREE.BoxGeometry(r * 1.4, 0.035, 0.42), mat);
+      bill.position.set(0, top + 0.02, -r - 0.12);
+      return [cap, bill];
+    }
+    default: {
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.55, 0.24), mat);
+      pack.position.set(0, top - 0.55, r + 0.08);
+      const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.1, 5), mat);
+      antenna.position.set(0.15, top - 0.05, r + 0.12);
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), mat);
+      tip.position.set(0.15, top + 0.5, r + 0.12);
+      const beanie = new THREE.Mesh(new THREE.SphereGeometry(r * 1.02, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
+      beanie.position.y = top - 0.02;
+      return [pack, antenna, tip, beanie];
+    }
   }
 }
 

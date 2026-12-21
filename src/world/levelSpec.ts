@@ -1,3 +1,5 @@
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { makeSky } from '../render/sky';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { THEMES, type ThemeDef, type ThemePalette } from '../content/themes';
@@ -65,6 +67,29 @@ function box(p: V3, s: V3, r: V3 = [0, 0, 0]): LevelBox {
 }
 
 const dataCache = new WeakMap<LevelSpec, LevelData>();
+
+/**
+ * Cheap baked contact shadow: side faces darken toward the ground, so walls
+ * and crates sit on the floor instead of floating (M6 art pass). Stored as
+ * vertex colors; costs nothing per frame.
+ */
+export function bakeGroundShade(geo: THREE.BufferGeometry): void {
+  const pos = geo.getAttribute('position');
+  const nrm = geo.getAttribute('normal');
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const ny = nrm ? nrm.getY(i) : 0;
+    let f = 1;
+    if (ny < -0.5) f = 0.7; // undersides
+    else if (ny < 0.5) {
+      const t = Math.min(1, Math.max(0, y / 1.6));
+      f = 0.66 + 0.34 * t * t * (3 - 2 * t);
+    }
+    colors[i * 3] = colors[i * 3 + 1] = colors[i * 3 + 2] = f;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
 
 /** The sim's view of a level: collision, navmesh triangles, markers, volumes, doors. */
 export function buildLevelData(spec: LevelSpec): LevelData {
@@ -142,6 +167,33 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
       for (const [key, g] of bathroomProp(blk.s)) add(key, g.applyMatrix4(m));
       continue;
     }
+    if (blk.c === 'crate') {
+      const [w, h, d] = blk.s;
+      const paint = theme.id === 'paint';
+      const edge = Math.min(w, h, d);
+      const radius = paint ? Math.min(edge * 0.28, 0.26) : 0.035;
+      add('crate', new RoundedBoxGeometry(w, h, d, paint ? 2 : 1, radius).applyMatrix4(m));
+      if (edge > 0.3) {
+        if (paint) {
+          // Contrasting welded seams around the inflatable cover.
+          for (const y of [-h * 0.18, h * 0.18]) {
+            add('trim', new RoundedBoxGeometry(w + 0.012, h, d + 0.012, 2, radius + 0.006)
+              .scale(1, Math.min(0.065 / h, 0.12), 1)
+              .translate(0, y, 0).applyMatrix4(m));
+          }
+        } else {
+          for (const side of [-1, 1]) {
+            add('trim', new THREE.BoxGeometry(w + 0.025, 0.08, d + 0.025)
+              .translate(0, side * (h / 2 - 0.07), 0).applyMatrix4(m));
+            for (const end of [-1, 1]) {
+              add('trim', new THREE.BoxGeometry(0.075, h, 0.075)
+                .translate(side * (w / 2 - 0.025), 0, end * (d / 2 - 0.025)).applyMatrix4(m));
+            }
+          }
+        }
+      }
+      continue;
+    }
     add(blk.c, new THREE.BoxGeometry(...blk.s).applyMatrix4(m));
     if (theme.bathroomProps && blk.c === 'ammo') {
       // A stack of toilet paper on the resupply crate.
@@ -151,19 +203,23 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
       }
     }
   }
-  const extraColors: Record<string, number> = { porcelain: 0xf6f6f2, seat: 0xe9e6dd, basin: 0xf6f6f2 };
-  const textures: THREE.Texture[] = [];
+  const extraColors: Record<string, number> = {
+    trim: theme.id === 'paint' ? 0xffed94 : theme.id === 'toy' ? 0xe94b39 : 0x514d42,
+    chrome: 0x809aa3, porcelain: 0xf6f6f2, seat: 0x84cbd3, basin: 0xf6f6f2,
+  };
+  const textures = new Map<string, THREE.Texture>();
   // One merged mesh per material = a handful of draw calls per viewport.
   for (const [key, geoms] of byMat) {
     const merged = mergeGeometries(geoms);
     geoms.forEach((g) => g.dispose());
     const color = key in pal ? pal[key as ColorKey] : extraColors[key]!;
     const tex = theme.textures[key as ColorKey];
-    const mat = new THREE.MeshStandardMaterial({ color, roughness: key in extraColors ? 0.25 : theme.roughness });
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: key in extraColors ? 0.25 : theme.roughness, vertexColors: true });
+    bakeGroundShade(merged);
     if (tex) {
       worldUVs(merged, TEXTURE_METERS[tex]);
-      mat.map = makeTexture(tex);
-      textures.push(mat.map);
+      mat.map = textures.get(tex) ?? makeTexture(tex);
+      textures.set(tex, mat.map);
     }
     const mesh = new THREE.Mesh(merged, mat);
     mesh.castShadow = key !== 'floor';
@@ -206,8 +262,8 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
     root.add(grid);
   }
 
-  const sun = addSkyAndSun(scene, root, spec.bounds, theme.sky ?? spec.sky);
-  root.userData.textures = textures;
+  const sun = addSkyAndSun(scene, root, spec.bounds, theme.sky ?? spec.sky, theme.id);
+  root.userData.textures = [...textures.values()];
   scene.add(root);
   return { root, sun, doors, drawDistance: spec.drawDistance, bounds: new THREE.Box3(new THREE.Vector3(minX, 0, minZ), new THREE.Vector3(maxX, 4, maxZ)) };
 }
@@ -228,14 +284,17 @@ function bathroomProp(s: V3): [string, THREE.BufferGeometry][] {
     box('porcelain', w * 0.4, h * 0.42, d * 0.45, 0, bottom + h * 0.21, d * 0.08);
     const bowl = new THREE.CylinderGeometry(r, r * 0.75, h * 0.2, 16).scale(1, 1, 1.2).translate(0, bottom + h * 0.52, d * 0.12);
     out.push(['porcelain', bowl]);
-    const seat = new THREE.CylinderGeometry(r * 1.04, r * 1.04, h * 0.04, 16).scale(1, 1, 1.2).translate(0, bottom + h * 0.64, d * 0.12);
+    const seat = new THREE.TorusGeometry(r * 0.88, r * 0.15, 8, 24).rotateX(Math.PI / 2).scale(1, 0.55, 1.2).translate(0, bottom + h * 0.64, d * 0.12);
     out.push(['seat', seat]);
+    box('chrome', w * 0.16, 0.04, 0.06, w * 0.24, h * 0.34, -d * 0.22);
     box('porcelain', w * 0.8, h * 0.42, d * 0.28, 0, h / 2 - h * 0.25, -d / 2 + d * 0.14);
     box('seat', w * 0.86, h * 0.06, d * 0.32, 0, h / 2 - h * 0.03, -d / 2 + d * 0.16);
   } else {
     // Cabinet, countertop, basin.
     box('crate', w * 0.96, h * 0.9, d * 0.96, 0, bottom + h * 0.45, 0);
     box('porcelain', w, h * 0.1, d, 0, h / 2 - h * 0.05, 0);
+    box('chrome', 0.055, 0.18, 0.055, 0, h / 2 + 0.09, -d * 0.38);
+    box('chrome', 0.055, 0.05, 0.18, 0, h / 2 + 0.16, -d * 0.38 + 0.07);
     const basin = new THREE.CylinderGeometry(Math.min(w, d) * 0.3, Math.min(w, d) * 0.22, h * 0.06, 16).translate(0, h / 2 + h * 0.01, 0);
     out.push(['basin', basin]);
   }
@@ -243,11 +302,11 @@ function bathroomProp(s: V3): [string, THREE.BufferGeometry][] {
 }
 
 /** Background, fog, hemisphere light and a shadow-casting sun sized to the level. */
-export function addSkyAndSun(scene: THREE.Scene, root: THREE.Object3D, bounds: [number, number, number, number], skyColor = 0x9fb4c4): THREE.DirectionalLight {
+export function addSkyAndSun(scene: THREE.Scene, root: THREE.Object3D, bounds: [number, number, number, number], skyColor = 0x9fb4c4, theme: ThemeDef['id'] = 'classic'): THREE.DirectionalLight {
   const [minX, minZ, maxX, maxZ] = bounds;
   scene.background = new THREE.Color(skyColor);
   scene.fog = new THREE.Fog(skyColor, 90, 220);
-  root.add(new THREE.HemisphereLight(0xdde8f0, 0x5a5040, 1.2));
+  root.add(new THREE.HemisphereLight(skyColor, theme === 'toy' ? 0xb28a64 : 0x858392, 1.65));
   const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
   const cx = (minX + maxX) / 2;
   const cz = (minZ + maxZ) / 2;
@@ -263,7 +322,7 @@ export function addSkyAndSun(scene: THREE.Scene, root: THREE.Object3D, bounds: [
   sc.right = sc.top = half;
   sc.near = 1;
   sc.far = 120;
-  root.add(sun, sun.target);
+  root.add(sun, sun.target, makeSky(skyColor, theme, sun.position.clone().sub(sun.target.position)));
   return sun;
 }
 

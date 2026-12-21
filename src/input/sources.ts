@@ -4,6 +4,9 @@ import { Act, EMPTY_COMMAND, type PlayerCommand } from './command';
 import { applyRadialDeadzone } from './deadzone';
 import type { PadState } from './gamepadManager';
 import { aimAssistStrength, type InputSettings } from './settings';
+import { NO_NAV, NavRepeat, type MenuNav } from '../ui/menu';
+
+const now = () => performance.now() / 1000;
 
 const DEG = Math.PI / 180;
 
@@ -28,13 +31,34 @@ export interface InputSource {
   rolePressed(): number;
   /** Secondary menu action (Y, or R): restart from the beginning on the results screen. */
   altPressed(): boolean;
+  /** Open the settings menu from the lobby (X, or Tab). */
+  settingsPressed(): boolean;
+  /** Menu navigation this frame: D-pad or left stick, A, B (arrows/WASD, Enter/Space, Esc/Backspace). Call once per frame. */
+  menuNav(): MenuNav;
 }
 
 /** Controller → command. The pad can be swapped on reconnect. */
 export class PadSource implements InputSource {
   readonly kind = 'pad';
 
+  private readonly navY = new NavRepeat();
+  private readonly navX = new NavRepeat();
+
   constructor(public pad: PadState | null) {}
+
+  settingsPressed(): boolean {
+    return !!this.pad?.justPressed(Btn.West);
+  }
+
+  menuNav(): MenuNav {
+    const pad = this.pad;
+    if (!pad || !pad.connected) return NO_NAV;
+    const st = pad.stick('left');
+    const t = now();
+    const y = pad.held(Btn.Up) || st.y < -0.6 ? -1 : pad.held(Btn.Down) || st.y > 0.6 ? 1 : 0;
+    const x = pad.held(Btn.Left) || st.x < -0.6 ? -1 : pad.held(Btn.Right) || st.x > 0.6 ? 1 : 0;
+    return { dy: this.navY.update(y, t), dx: this.navX.update(x, t), ok: pad.justPressed(Btn.South), back: pad.justPressed(Btn.East) };
+  }
 
   get label(): string {
     return this.pad?.profile.name ?? 'Disconnected';
@@ -133,6 +157,8 @@ export class KeyboardMouseSource implements InputSource {
 
   constructor(target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
+      // Tab opens settings; don't let it move the browser's focus.
+      if (e.code === 'Tab') e.preventDefault();
       if (!e.repeat) {
         this.justDown.add(e.code);
         this.tapped.add(e.code);
@@ -218,6 +244,26 @@ export class KeyboardMouseSource implements InputSource {
     return this.justDown.has('KeyR');
   }
 
+  settingsPressed(): boolean {
+    return this.justDown.has('Tab');
+  }
+
+  private readonly navY = new NavRepeat();
+  private readonly navX = new NavRepeat();
+
+  menuNav(): MenuNav {
+    const k = (c: string) => this.down.has(c);
+    const t = now();
+    const y = k('ArrowUp') || k('KeyW') ? -1 : k('ArrowDown') || k('KeyS') ? 1 : 0;
+    const x = k('ArrowLeft') || k('KeyA') ? -1 : k('ArrowRight') || k('KeyD') ? 1 : 0;
+    return {
+      dy: this.navY.update(y, t),
+      dx: this.navX.update(x, t),
+      ok: this.justDown.has('Enter') || this.justDown.has('Space'),
+      back: this.justDown.has('Escape') || this.justDown.has('Backspace'),
+    };
+  }
+
   /** Lobby: Enter joins keyboard + mouse. */
   joinPressed(): boolean {
     return this.justDown.has('Enter');
@@ -274,5 +320,13 @@ export class BotSource implements InputSource {
 
   altPressed(): boolean {
     return false;
+  }
+
+  settingsPressed(): boolean {
+    return false;
+  }
+
+  menuNav(): MenuNav {
+    return NO_NAV;
   }
 }

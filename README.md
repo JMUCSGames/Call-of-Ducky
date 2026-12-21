@@ -26,12 +26,20 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 - **Start:** **Start / Menu / +** (Enter on keyboard).
 - **Move:** left stick · **look** right stick · **jump** A · **crouch** B · **sprint** click left stick.
   Keyboard: WASD, mouse (click to lock the pointer), Space, C, Shift.
-- **Pause:** Start / Menu / + (P or Esc on keyboard). While paused, View / Back / − returns to the lobby.
+- **Pause:** Start / Menu / + (P or Esc on keyboard) opens the pause menu: Resume, Settings, Controls, Leave mission
+  (asks first). Any player can drive it with the D-pad or left stick, **A** to select, **B** to go back (arrows/WASD,
+  Enter, Esc on keyboard). Start / P resumes from anywhere in it.
+- **Settings:** **X** in the lobby (Tab on keyboard), or Settings in the pause menu. The player who opens it edits
+  their own controls (look and aiming sensitivity, invert, stick response, dead zone, aim assist, vibration; mouse
+  sensitivity on keyboard), remembered per controller model. The Game part is shared: volume, radio and menu sounds,
+  two-player split, field of view, quality (Auto / High / Balanced / Performance), dynamic resolution, HUD and menu
+  size, TV safe area (a dashed frame shows the margin while you adjust it), fullscreen and an FPS counter. Everything
+  is saved in the browser.
 - **Shoot (M2):** **RT** fire · **LT** aim down sights · **X** reload · **Y** swap weapon · **RB** frag grenade ·
   click **RS** melee. Keyboard: left mouse fire, right mouse aim, R reload, E swap, G frag, V melee.
 - **Loadout:** every player carries three guns, one full auto (rifle or SMG), one semi-auto (pistol) and one
   single shot (sniper or pump shotgun). **Y** cycles through them. The HUD lists all three with their ammo.
-- **Aim assist (controllers):** each player sets their own in the lobby or pause menu with **D-pad ◀ ▶**:
+- **Aim assist (controllers):** each player sets their own in Settings, or in the lobby with **D-pad ◀ ▶**:
   Off, Low, Standard (default), High, Max.
 - **Lobby:** **LB / RB** (Q / E) picks the mode, **LT / RT** (Z / X) the difficulty: Recruit, Veteran or Hardmode
   (accurate enemies, short bleed-out, friendly fire on). Each player picks their own **role** with **D-pad ▲ ▼** (↑ ↓);
@@ -87,6 +95,10 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 ### Debug URLs
 
 - `?debug`: performance overlay and live settings (split orientation, FOV, TV safe area).
+- `?bench` (or `?bench=2`): performance check. Bots play the Hardmode arena, invulnerable, with 4 (or N)
+  viewports; after a 3 s warm-up it measures 30 s and reports average fps, 1% lows, 95th-percentile and worst frame
+  times against the target (2P 60 fps, 4P ≥ 30). Uses your Quality setting; dynamic resolution is off unless
+  `&dynres=1`. Run it fullscreen on the TV to check the M6 exit criteria.
 - `?debug=pads`: controller test page: detected profile, raw vs. mapped input, dead zones, rumble test (press Y).
 - `?bots=N`: adds N wandering placeholder players, to test 3–4 player split-screen with fewer controllers.
 - `?theme=classic|toy|paint|potty` picks the theme.

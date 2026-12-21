@@ -1,6 +1,7 @@
 import { MAX_PLAYERS, PLAYER_COLORS, type Slot } from '../input/slots';
 import { aimAssistName } from '../input/settings';
 import type { InputSource } from '../input/sources';
+import type { Menu } from './menu';
 
 /** A full-screen DOM overlay (lobby, pause). */
 class Screen {
@@ -28,6 +29,8 @@ export interface LobbyMode {
   difficulty: { name: string; prev: string; next: string; ff: boolean } | null;
   /** Cosmetic theme and the button that cycles it. */
   theme: { name: string; blurb: string; key: string };
+  /** Button that opens Settings. */
+  settingsKey: string;
 }
 
 export interface LobbyRole {
@@ -74,7 +77,7 @@ export class LobbyScreen extends Screen {
           ? `<span class="diff"><b>${esc(mode.difficulty.prev)}</b>${esc(mode.difficulty.name)}${mode.difficulty.ff ? ' · <span class="ff">FRIENDLY FIRE ON</span>' : ''}<b>${esc(mode.difficulty.next)}</b></span>`
           : ''
       }<small>${esc(mode.detail)}</small><div class="theme"><b>${esc(mode.theme.key)}</b> Theme: <span>${esc(mode.theme.name)}</span> <small>${esc(mode.theme.blurb)}</small></div></div>
-      <div class="footer">${canStart ? `Press <b>${esc(startHint)}</b> to start` : 'Waiting for players…'}</div>
+      <div class="footer">${canStart ? `Press <b>${esc(startHint)}</b> to start · <b>${esc(mode.settingsKey)}</b> settings` : 'Waiting for players…'}</div>
       ${soundOn ? '' : '<div class="sub">Sound is off until you click or press a key.</div>'}
       <div class="sub">Controller not showing up? Press any button on it. Open <code>?debug=pads</code> to inspect controllers.</div>`;
   }
@@ -87,6 +90,41 @@ export class PauseScreen extends Screen {
 
   render(title: string, lines: string[]): void {
     this.el.innerHTML = `<h1>${esc(title)}</h1>${lines.map((l) => `<p>${l}</p>`).join('')}`;
+  }
+}
+
+/**
+ * A gamepad-driven menu (pause, settings), drawn over the game. `owner` names
+ * the player driving it, in their color.
+ */
+export class MenuScreen extends Screen {
+  private signature = '';
+
+  constructor() {
+    super('menu');
+  }
+
+  render(menu: Menu, o: { owner?: { name: string; color: string }; footer: string; note?: string }): void {
+    const item = menu.current;
+    const rows = menu.items
+      .map((it, i) => {
+        const head = it.section ? `<div class="section">${esc(it.section)}</div>` : '';
+        const value = it.value ? `<span class="value">${it.change ? '<i>◀</i>' : ''}${esc(it.value())}${it.change ? '<i>▶</i>' : ''}</span>` : '';
+        return `${head}<div class="item${i === menu.cursor ? ' sel' : ''}"><span class="label">${esc(it.label)}</span>${value}</div>`;
+      })
+      .join('');
+    const owner = o.owner ? `<div class="owner" style="--c:${o.owner.color}">${esc(o.owner.name)}</div>` : '';
+    const html = `<div class="panel">${owner}<h1>${esc(menu.title)}</h1><div class="items">${rows}</div>
+      <div class="hint">${esc(item?.hint ?? '')}</div>${o.note ? `<div class="note">${o.note}</div>` : ''}<div class="footer">${o.footer}</div></div>`;
+    if (html === this.signature) return;
+    this.signature = html;
+    this.el.innerHTML = html;
+    this.el.querySelector('.item.sel')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** Force a redraw next render (after show/hide). */
+  invalidate(): void {
+    this.signature = '';
   }
 }
 
