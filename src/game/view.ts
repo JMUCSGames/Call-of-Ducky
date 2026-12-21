@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { THEMES, type ThemeDef } from '../content/themes';
-import { MOVE } from './player/motor';
+import { Character, playerFinish, releaseSculpt, sculptCharacter } from '../render/character';
 import { DUMMY } from './targets';
 import { ENEMY_ID_BASE } from './events';
 import { EnemyModels } from '../render/enemyModels';
@@ -27,7 +27,7 @@ interface PlayerView {
   slot: number;
   camera: THREE.PerspectiveCamera;
   body: THREE.Group;
-  bodyMesh: THREE.Mesh;
+  character: Character;
   viewmodel: Viewmodel;
   lastYaw: number;
   lastPitch: number;
@@ -168,33 +168,11 @@ export class GameView {
     this.removePlayer(slot);
     this.pingColors[slot] = color;
     const t = this.theme;
-    const toy = t.figure === 'toy';
-    // Toy soldiers are one color of shiny plastic, gun and all, on a little stand.
-    const mat = new THREE.MeshStandardMaterial({ color, roughness: toy ? 0.35 : 0.6 });
-    const len = MOVE.standHeight - 2 * MOVE.radius;
-    const bodyMesh = new THREE.Mesh(new THREE.CapsuleGeometry(MOVE.radius, len, 4, 12), mat);
-    bodyMesh.castShadow = true;
-    const dark = toy ? mat : new THREE.MeshStandardMaterial({ color: 0x1b1f24 });
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.15, 0.25), dark);
-    visor.position.set(0, len / 2 + 0.1, -0.25);
-    // Third-person gun stub so teammates can see where you're pointing.
-    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.6), dark);
-    gun.position.set(0.22, 0.2, -0.38);
-    const parts: THREE.Object3D[] = [visor, gun, ...headgear(slot, mat, len / 2 + 0.12)];
-    if (toy) {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.05, 0.75), mat);
-      base.position.y = -(len / 2 + MOVE.radius) + 0.025;
-      parts.push(base);
-    } else if (t.gun.extra === 'hopper') {
-      const hopper = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat);
-      hopper.position.set(0.22, 0.32, -0.3);
-      parts.push(hopper);
-    }
-    for (const o of parts) o.castShadow = true;
-    bodyMesh.add(...parts);
+    const finish = playerFinish(t, slot, new THREE.Color(color).getHex());
+    const character = new Character(sculptCharacter(t, finish, slot), t.id === 'potty');
     const body = new THREE.Group();
-    body.add(bodyMesh);
-    for (const o of [body, bodyMesh, ...parts]) o.layers.set(bodyLayer(slot));
+    body.add(character.root);
+    body.traverse(o => o.layers.set(bodyLayer(slot)));
 
     // Big arrow for the tactical map, invisible to player cameras.
     const marker = new THREE.Mesh(new THREE.ConeGeometry(1.2, 2.6, 3).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color }));
@@ -210,7 +188,7 @@ export class GameView {
     // Only your own target health bars.
     for (const l of ALL_BAR_LAYERS) if (l !== barLayer(slot)) camera.layers.disable(l);
     camera.layers.disable(droneLayer(slot));
-    this.views.set(slot, { slot, camera, body, bodyMesh, viewmodel: new Viewmodel({ theme: this.theme, player: new THREE.Color(color).getHex() }), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1 });
+    this.views.set(slot, { slot, camera, body, character, viewmodel: new Viewmodel({ theme: this.theme, player: finish }), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1 });
     this.relayout();
   }
 
@@ -218,12 +196,8 @@ export class GameView {
     const v = this.views.get(slot);
     if (!v) return;
     this.scene.remove(v.body);
-    v.body.traverse((o) => {
-      if (o instanceof THREE.Mesh) {
-        o.geometry.dispose();
-        (o.material as THREE.Material).dispose();
-      }
-    });
+    releaseSculpt(v.body);
+    releaseSculpt(v.viewmodel.scene);
     this.views.delete(slot);
     this.relayout();
   }
@@ -326,6 +300,7 @@ export class GameView {
     if (e.type === 'shot') {
       const v = this.views.get(e.slot);
       const p = sim.players.get(e.slot);
+      if (e.enemy === undefined) v?.character.fire();
       // One muzzle flash per shot, not per pellet.
       if (v && p && (e.tracer || p.weapons.def.pellets === 1)) v.viewmodel.onShot(p.weapons.def);
     }
@@ -454,18 +429,7 @@ export class GameView {
     v.body.position.set(x, y, z);
     v.body.rotation.y = b.yaw;
     v.body.visible = !dead;
-    if (downed) {
-      // Lying on the ground, facing the way they crawl.
-      v.bodyMesh.scale.y = 1;
-      v.bodyMesh.rotation.x = -Math.PI / 2 + 0.25;
-      v.bodyMesh.position.y = MOVE.radius + 0.05;
-    } else {
-      // Squash the capsule to match the current eye height (crouch), feet on the ground.
-      const height = MOVE.standHeight * (eye / MOVE.standEye);
-      v.bodyMesh.rotation.x = 0;
-      v.bodyMesh.scale.y = height / MOVE.standHeight;
-      v.bodyMesh.position.y = height / 2;
-    }
+    v.character.update(b, dt, eye, pitch, w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1, downed);
 
     v.viewmodel.update(
       {
@@ -637,49 +601,6 @@ export class GameView {
       m.visible = !!g;
       if (g) m.position.set(g.prev.x + (g.pos.x - g.prev.x) * alpha, g.prev.y + (g.pos.y - g.prev.y) * alpha, g.prev.z + (g.pos.z - g.prev.z) * alpha);
     });
-  }
-}
-
-/**
- * Each player wears something different, so teammates are told apart by
- * shape as well as color (PLAN.md §8, colorblind-safe): P1 a helmet, P2 a
- * wide-brim hat, P3 a cap with a long bill, P4 a radio pack with an antenna.
- * `top` is the height of the top of the head.
- */
-function headgear(slot: number, mat: THREE.Material, top: number): THREE.Object3D[] {
-  const r = MOVE.radius;
-  switch (slot % 4) {
-    case 0: {
-      const helmet = new THREE.Mesh(new THREE.SphereGeometry(r * 1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
-      helmet.position.y = top;
-      return [helmet];
-    }
-    case 1: {
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.9, r * 1.9, 0.035, 16), mat);
-      brim.position.y = top + 0.04;
-      const crown = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r * 1.05, 0.2, 12), mat);
-      crown.position.y = top + 0.14;
-      return [brim, crown];
-    }
-    case 2: {
-      const cap = new THREE.Mesh(new THREE.SphereGeometry(r * 1.05, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
-      cap.position.y = top;
-      cap.scale.y = 0.7;
-      const bill = new THREE.Mesh(new THREE.BoxGeometry(r * 1.4, 0.035, 0.42), mat);
-      bill.position.set(0, top + 0.02, -r - 0.12);
-      return [cap, bill];
-    }
-    default: {
-      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.55, 0.24), mat);
-      pack.position.set(0, top - 0.55, r + 0.08);
-      const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.1, 5), mat);
-      antenna.position.set(0.15, top - 0.05, r + 0.12);
-      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), mat);
-      tip.position.set(0.15, top + 0.5, r + 0.12);
-      const beanie = new THREE.Mesh(new THREE.SphereGeometry(r * 1.02, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
-      beanie.position.y = top - 0.02;
-      return [pack, antenna, tip, beanie];
-    }
   }
 }
 

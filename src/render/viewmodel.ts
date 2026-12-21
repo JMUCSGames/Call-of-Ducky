@@ -1,3 +1,4 @@
+import { addGrip } from './character';
 import * as THREE from 'three';
 import { THEMES, type ThemeDef } from '../content/themes';
 import { WEAPONS, type WeaponDef, type WeaponModel } from '../content/weapons';
@@ -72,6 +73,7 @@ export function buildGunModel(m: WeaponModel, look: GunLook = { theme: THEMES.cl
     muzzleZ -= 0.07;
   }
 
+  addGrip(group, look.theme, look.player, m.body);
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.035, muzzleZ);
   group.add(muzzle);

@@ -265,8 +265,8 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
     roughness: 0.45,
     bathroomProps: true,
     figure: 'soldier',
-    rifleman: { body: 0x5f8a34, vest: 0x3f6624, visor: 0xd9ff5a }, // germs
-    heavy: { body: 0x4a6a28, vest: 0xd1a03a, visor: 0xd9ff5a },
+    rifleman: { body: 0x333333, vest: 0x333333, visor: 0xff5535 }, // opposing ducks
+    heavy: { body: 0x333333, vest: 0xd1a03a, visor: 0xff5535 },
     hostage: { body: 0xf07b22, skin: 0xd9a77e },
     shots: {
       tracer: 0x6b4423,
