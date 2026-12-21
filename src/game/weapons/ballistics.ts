@@ -37,3 +37,35 @@ export function explosionDamage(distance: number, radius: number, inner: number,
   if (distance <= inner) return max;
   return max * (1 - (distance - inner) / (radius - inner));
 }
+
+/** Long-range rounds (weapons with a `velocity`): gravity drop and wind drift. */
+export const BALLISTIC = {
+  gravity: 9.81,
+  /** Game-y wind push: meters of drift per (m/s crosswind × s of flight). */
+  windScale: 0.6,
+} as const;
+
+/** Horizontal unit vector to the right of a direction (zero if it points straight up/down). */
+export function rightOf(dir: Vec3): { x: number; z: number } {
+  const len = Math.hypot(dir.x, dir.z);
+  return len < 1e-6 ? { x: 0, z: 0 } : { x: -dir.z / len, z: dir.x / len };
+}
+
+/**
+ * How far a round falls and drifts over `distance` meters: drop in meters
+ * (down), drift in meters (to the right for positive `crosswind`).
+ */
+export function bulletOffset(distance: number, velocity: number, crosswind: number): { drop: number; drift: number } {
+  const t = distance / velocity;
+  return { drop: 0.5 * BALLISTIC.gravity * t * t, drift: crosswind * t * BALLISTIC.windScale };
+}
+
+/**
+ * Holdover in milliradians for a target at `distance`: aim this many mils up
+ * and this many to the left (negative = right) to hit it. What a spotter reads out.
+ */
+export function holdMils(distance: number, velocity: number, crosswind: number): { up: number; left: number } {
+  if (distance <= 0) return { up: 0, left: 0 };
+  const o = bulletOffset(distance, velocity, crosswind);
+  return { up: (o.drop / distance) * 1000, left: (o.drift / distance) * 1000 };
+}

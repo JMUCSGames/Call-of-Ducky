@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { THEMES, type ThemeDef } from '../content/themes';
 import type { Enemy } from '../game/ai/enemy';
 import { MOVE } from '../game/player/motor';
 
@@ -14,14 +15,14 @@ interface EnemyMesh {
   hitLeft: number;
 }
 
-const RIFLEMAN = { body: 0x3b424d, vest: 0x56603e, visor: 0xff3b2f, width: 1 };
-const HEAVY = { body: 0x2a2a30, vest: 0xd1a03a, visor: 0xffc23a, width: 1.25 };
+const WIDTH = { rifleman: 1, heavy: 1.25 };
 
 /**
  * Low-poly enemy soldiers: dark bodies with a glowing visor so they read at
  * range against the greybox; heavies are wider with a gold vest (the same
  * "gold = armored" cue as the practice targets). Plus a red dot each on the
- * tactical map.
+ * tactical map. Colors come from the theme; the toy theme makes each figure
+ * one color of plastic on a little stand, like a cheap army man.
  */
 export class EnemyModels {
   private readonly meshes = new Map<number, EnemyMesh>();
@@ -33,17 +34,41 @@ export class EnemyModels {
   private readonly gunGeo = new THREE.BoxGeometry(0.07, 0.09, 0.62).translate(0, 0, -0.31);
   private readonly flashGeo = new THREE.OctahedronGeometry(0.09);
   private readonly markerGeo = new THREE.ConeGeometry(0.8, 1.8, 3).rotateX(-Math.PI / 2);
-  private readonly helmetMat = new THREE.MeshStandardMaterial({ color: 0x24282d, roughness: 0.6 });
-  private readonly gunMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.5 });
-  private readonly flashMat = new THREE.MeshBasicMaterial({ color: 0xffe08a });
+  private readonly baseGeo = new THREE.BoxGeometry(0.62, 0.05, 0.62).translate(0, 0.025, 0);
+  private readonly helmetMat: THREE.MeshStandardMaterial;
+  private readonly gunMat: THREE.MeshStandardMaterial;
+  private readonly flashMat: THREE.MeshBasicMaterial;
   private readonly markerMat = new THREE.MeshBasicMaterial({ color: 0xe8453c });
-  private readonly vestMats = { rifleman: new THREE.MeshStandardMaterial({ color: RIFLEMAN.vest, roughness: 0.8 }), heavy: new THREE.MeshStandardMaterial({ color: HEAVY.vest, roughness: 0.4, metalness: 0.5 }) };
-  private readonly visorMats = { rifleman: new THREE.MeshBasicMaterial({ color: RIFLEMAN.visor }), heavy: new THREE.MeshBasicMaterial({ color: HEAVY.visor }) };
+  private readonly vestMats: Record<'rifleman' | 'heavy', THREE.MeshStandardMaterial>;
+  private readonly visorMats: Record<'rifleman' | 'heavy', THREE.Material>;
+  /** Toy theme: the one plastic per kind (cloned per figure for the hit flash). */
+  private readonly toy: boolean;
 
   constructor(
     private readonly scene: THREE.Scene,
     private readonly mapLayer: number,
-  ) {}
+    private readonly theme: ThemeDef = THEMES.classic,
+  ) {
+    this.toy = theme.figure === 'toy';
+    const plastic = (color: number) => new THREE.MeshStandardMaterial({ color, roughness: 0.35 });
+    const r = theme.rifleman;
+    const h = theme.heavy;
+    if (this.toy) {
+      this.vestMats = { rifleman: plastic(r.body), heavy: plastic(h.body) };
+      this.visorMats = { rifleman: this.vestMats.rifleman, heavy: this.vestMats.heavy };
+      this.helmetMat = this.gunMat = this.vestMats.rifleman; // replaced per kind in build()
+    } else {
+      this.vestMats = {
+        rifleman: new THREE.MeshStandardMaterial({ color: r.vest, roughness: 0.8 }),
+        heavy: new THREE.MeshStandardMaterial({ color: h.vest, roughness: 0.4, metalness: 0.5 }),
+      };
+      this.visorMats = { rifleman: new THREE.MeshBasicMaterial({ color: r.visor }), heavy: new THREE.MeshBasicMaterial({ color: h.visor }) };
+      // Paintball players wear a dark mask; soldiers a dark helmet.
+      this.helmetMat = new THREE.MeshStandardMaterial({ color: theme.figure === 'paint' ? 0x111114 : 0x24282d, roughness: 0.6 });
+      this.gunMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.5 });
+    }
+    this.flashMat = new THREE.MeshBasicMaterial({ color: theme.shots.flash === 0xffffff ? theme.shots.enemyColor : theme.shots.flash });
+  }
 
   sync(enemies: readonly Enemy[], alpha: number, dt: number): void {
     const live = new Set<number>();
@@ -128,22 +153,26 @@ export class EnemyModels {
   }
 
   private build(heavy: boolean): EnemyMesh {
-    const look = heavy ? HEAVY : RIFLEMAN;
     const kind = heavy ? 'heavy' : 'rifleman';
-    const torsoMat = new THREE.MeshStandardMaterial({ color: look.body, roughness: 0.75 });
+    const look = this.theme[kind];
+    const width = WIDTH[kind];
+    // Own torso material so the hit flash only lights up this figure. In the toy
+    // theme every part shares it: one solid color of plastic.
+    const torsoMat = this.toy ? this.vestMats[kind].clone() : new THREE.MeshStandardMaterial({ color: look.body, roughness: 0.75 });
+    const part = (mat: THREE.Material) => (this.toy ? torsoMat : mat);
     const torso = new THREE.Mesh(this.torsoGeo, torsoMat);
     torso.position.y = 0.705;
-    torso.scale.set(look.width, 1, look.width);
-    const vest = new THREE.Mesh(this.vestGeo, this.vestMats[kind]);
+    torso.scale.set(width, 1, width);
+    const vest = new THREE.Mesh(this.vestGeo, part(this.vestMats[kind]));
     vest.position.y = 1.05;
-    vest.scale.set(look.width, 1, look.width);
-    const head = new THREE.Mesh(this.headGeo, this.helmetMat);
+    vest.scale.set(width, 1, width);
+    const head = new THREE.Mesh(this.headGeo, part(this.helmetMat));
     head.position.y = MOVE.standEye - 0.02;
-    const visor = new THREE.Mesh(this.visorGeo, this.visorMats[kind]);
+    const visor = new THREE.Mesh(this.visorGeo, part(this.visorMats[kind]));
     visor.position.set(0, MOVE.standEye - 0.02, -0.17);
     const gun = new THREE.Group();
     gun.position.set(0.22, 1.22, -0.18);
-    const barrel = new THREE.Mesh(this.gunGeo, this.gunMat);
+    const barrel = new THREE.Mesh(this.gunGeo, part(this.gunMat));
     const flash = new THREE.Mesh(this.flashGeo, this.flashMat);
     flash.position.z = -0.66;
     flash.visible = false;
@@ -151,12 +180,28 @@ export class EnemyModels {
     for (const o of [torso, vest, head, barrel]) o.castShadow = true;
     const pivot = new THREE.Group();
     pivot.add(torso, vest, head, visor, gun);
+    if (this.toy) {
+      // The flat stand every plastic army man is molded onto.
+      const base = new THREE.Mesh(this.baseGeo, torsoMat);
+      base.scale.set(width, 1, width);
+      base.castShadow = true;
+      pivot.add(base);
+    }
     const marker = new THREE.Mesh(this.markerGeo, this.markerMat);
     marker.layers.set(this.mapLayer);
     marker.position.y = 6;
     const group = new THREE.Group();
     group.add(pivot, marker);
     return { group, pivot, torsoMat, gun, flash, marker, flashLeft: 0, hitLeft: 0 };
+  }
+
+  /** Free shared geometry and materials (the theme changed). */
+  dispose(): void {
+    this.reset();
+    this.setWarmup(false);
+    for (const g of [this.torsoGeo, this.vestGeo, this.headGeo, this.visorGeo, this.gunGeo, this.flashGeo, this.markerGeo, this.baseGeo]) g.dispose();
+    const mats = new Set<THREE.Material>([this.helmetMat, this.gunMat, this.flashMat, this.markerMat, ...Object.values(this.vestMats), ...Object.values(this.visorMats)]);
+    for (const m of mats) m.dispose();
   }
 }
 

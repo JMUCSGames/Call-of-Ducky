@@ -22,6 +22,9 @@ import { Hostage, HOSTAGE_ID_BASE } from './hostage';
 import { MissionRun } from './mission/runtime';
 import type { MissionCtx, MissionDef, RoleId } from './mission/types';
 import { inBox } from '../world/levelSpec';
+import { DRONE, MINE, distToRay, launch, stepDrone, type DronePad, type DroneState, type Mine, type Strike } from './drone';
+import { makeTerminal, startHack, stepHack, type Terminal } from './hack';
+import { bulletOffset, rightOf } from './weapons/ballistics';
 
 export type SimMode = 'range' | 'arena' | 'mission';
 
@@ -54,6 +57,14 @@ export interface SimPlayer {
   pressedActs: number;
   /** Mission hint for this player right now ("press X to breach"); X doesn't reload while one shows. */
   prompt: string | null;
+  /** Hold progress 0..1 for the prompt (valves, deploying the relay), or -1. */
+  promptProgress: number;
+  /** Action bits held this tick (mission scripts read these). */
+  cmdActions: number;
+  /** Flying the recon drone (Eye in the Sky); the body stands still at the relay. */
+  drone: DroneState | null;
+  /** Hacking this terminal (Uplink): can't move or shoot. */
+  hack: string | null;
 }
 
 type HitRef =
@@ -129,6 +140,17 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   private readonly noiseIn = new Map<number, number>();
   private readonly doorColliders = new Map<string, RAPIER.Collider>();
   readonly openDoors = new Set<string>();
+  /** Where roles can launch the recon drone (missions set these). */
+  readonly dronePads: DronePad[] = [];
+  readonly strikes: Strike[] = [];
+  /** Strike charges left, shared by the team. */
+  strikeCharges: number = DRONE.charges;
+  readonly mines: Mine[] = [];
+  readonly terminals = new Map<string, Terminal>();
+  /** Wind for long-range rounds, m/s (x, z), or null for none. Changes in gusts. */
+  wind: { x: number; z: number } | null = null;
+  private windBase = { x: 0, z: 0 };
+  private windT = 0;
   private slowLeft = 0;
   private slowScale = 1;
   /** Per player: seconds until the next "ping it first" hint. */
@@ -180,6 +202,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         return inBox(b, { x: pos.x, y: pos.y + 0.9, z: pos.z });
       },
       pressed: (p, act) => (p.pressedActs & act) !== 0,
+      held: (p, act) => (p.cmdActions & act) !== 0,
       marker: (name) => {
         const m = sim.level?.markers[name];
         if (!m) throw new Error(`Mission marker missing: ${name}`);
@@ -202,14 +225,144 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     return this.nextSquad++;
   }
 
-  /** Remove a door's collider (scripts open breach doors). */
-  openDoor(id: string): void {
+  /** Remove a door's collider (scripts open breach doors and gates). */
+  openDoor(id: string, breach = true): void {
     const c = this.doorColliders.get(id);
     if (!c || this.openDoors.has(id)) return;
     const t = c.translation();
     this.world.removeCollider(c, false);
+    this.doorColliders.delete(id);
     this.openDoors.add(id);
-    this.emit({ type: 'door', id, pos: { x: t.x, y: t.y, z: t.z } });
+    this.emit({ type: 'door', id, pos: { x: t.x, y: t.y, z: t.z }, open: true, breach });
+  }
+
+  /**
+   * Close a gate again. Refuses (returns false) while anyone is standing in
+   * the doorway, so nobody gets shut inside it.
+   */
+  closeDoor(id: string): boolean {
+    const b = this.level?.doors[id];
+    if (!b || !this.openDoors.has(id)) return true;
+    const grown = { ...b, half: { x: b.half.x + 0.45, y: b.half.y + 0.5, z: b.half.z + 0.45 } };
+    const bodies = [...[...this.players.values()].filter((p) => p.health.state !== 'dead').map((p) => p.motor.state.pos), ...this.enemies.filter((e) => e.alive).map((e) => e.pos)];
+    if (bodies.some((pos) => inBox(grown, { x: pos.x, y: pos.y + 0.9, z: pos.z }))) return false;
+    const desc = RAPIER.ColliderDesc.cuboid(b.half.x, b.half.y, b.half.z).setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.rot);
+    this.doorColliders.set(id, this.world.createCollider(desc));
+    this.openDoors.delete(id);
+    this.emit({ type: 'door', id, pos: { ...b.pos }, open: false, breach: false });
+    return true;
+  }
+
+  /** Mission start: players whose role has a `start_<role>` marker begin there. */
+  moveToRoleStarts(): void {
+    for (const p of this.players.values()) {
+      const role = this.run?.roles.get(p.slot)?.[0];
+      const m = role ? this.level?.markers[`start_${role}`] : undefined;
+      if (!m) continue;
+      p.motor.teleport({ x: m.pos.x, y: m.pos.y + 0.05, z: m.pos.z });
+      p.motor.state.yaw = m.yaw;
+      p.spawn = { ...p.motor.state.pos };
+      copyState(p.motor.state, p.prev);
+    }
+  }
+
+  /** Swap a player's guns for another loadout (Long Shot's role swap). Full ammo. */
+  setLoadout(p: SimPlayer, loadout: Loadout): void {
+    const w = new WeaponUser(p.slot, loadout);
+    w.infiniteReserve = this.infiniteReserve;
+    w.grenades = p.weapons.grenades;
+    p.weapons = w;
+    p.snap = null;
+  }
+
+  /** The loadout a mission role carries, if it sets one. Solo runs can use the mission's own. */
+  private roleLoadout(slot: number): Loadout | undefined {
+    const run = this.run;
+    const roles = run?.roles.get(slot);
+    if (!run || !roles) return undefined;
+    if (roles.length > 1 && run.def.soloLoadout) return run.def.soloLoadout;
+    const all = [...run.def.roles.core, ...run.def.roles.extra];
+    for (const r of roles) {
+      const l = all.find((d) => d.id === r)?.loadout;
+      if (l) return l;
+    }
+    return undefined;
+  }
+
+  // ---------------------------------------------------------------- mission devices
+
+  /** Let these roles fly the recon drone from a pad volume (relay at the volume's floor). */
+  addDronePad(volume: string, roles: string[]): void {
+    const b = this.level?.volumes[volume];
+    if (!b) throw new Error(`Mission volume missing: ${volume}`);
+    this.dronePads.push({ volume, roles, relay: { x: b.pos.x, y: b.pos.y - b.half.y, z: b.pos.z } });
+  }
+
+  clearDronePads(): void {
+    this.dronePads.length = 0;
+    for (const p of this.players.values()) if (p.drone) this.landDrone(p);
+  }
+
+  landDrone(p: SimPlayer): void {
+    if (!p.drone) return;
+    p.drone = null;
+    this.emit({ type: 'drone', slot: p.slot, on: false });
+  }
+
+  addMine(pos: Vec3): Mine {
+    const m: Mine = { id: this.mines.length, pos: { ...pos }, revealed: false, live: true };
+    this.mines.push(m);
+    return m;
+  }
+
+  addTerminal(id: string, volume: string, roles: RoleId[], needed: number, period: number): Terminal {
+    const t = makeTerminal(id, volume, roles, needed, period);
+    this.terminals.set(id, t);
+    return t;
+  }
+
+  /** Long Shot: wind of about `speed` m/s from `fromDeg` (0 = from the north), gusting. */
+  setWind(speed: number, fromDeg: number): void {
+    const a = (fromDeg * Math.PI) / 180;
+    // Blowing from the north means moving toward +z.
+    this.windBase = { x: -Math.sin(a) * speed, z: Math.cos(a) * speed };
+    this.wind = { ...this.windBase };
+  }
+
+  private stepWind(dt: number): void {
+    if (!this.wind) return;
+    this.windT += dt;
+    // Slow, smooth gusts: ±35% strength and a little swing in direction.
+    const k = 1 + 0.35 * Math.sin(this.windT * 0.21) * Math.cos(this.windT * 0.087);
+    const swing = 0.25 * Math.sin(this.windT * 0.13);
+    const c = Math.cos(swing);
+    const sn = Math.sin(swing);
+    this.wind.x = (this.windBase.x * c - this.windBase.z * sn) * k;
+    this.wind.z = (this.windBase.x * sn + this.windBase.z * c) * k;
+  }
+
+  /**
+   * What a player's rangefinder (or any eye ray) sees: distance to the first
+   * surface and whether that's an enemy, and which kind.
+   */
+  rangefind(slot: number): { dist: number; enemy: 'hvt' | 'guard' | null } | null {
+    const p = this.players.get(slot);
+    if (!p) return null;
+    const m = p.motor.state;
+    const eye = eyeOf(m);
+    const dir = viewDir(m.yaw, m.pitch);
+    const hit = this.world.castRay(new RAPIER.Ray(eye, dir), 600, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, p.motor.body);
+    if (!hit) return null;
+    const ref = this.hitRefs.get(hit.collider.handle);
+    const enemy = ref?.kind === 'enemy' && ref.enemy.alive ? (ref.enemy.hvt ? 'hvt' : 'guard') : null;
+    return { dist: hit.timeOfImpact, enemy };
+  }
+
+  /** Crosswind (m/s, + = pushes right) for a shot along `dir`. */
+  crosswind(dir: Vec3): number {
+    if (!this.wind) return 0;
+    const r = rightOf(dir);
+    return this.wind.x * r.x + this.wind.z * r.z;
   }
 
   /** `seconds` of real time at `scale` speed. */
@@ -219,10 +372,11 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     this.emit({ type: 'slowMo', seconds, scale });
   }
 
-  /** Teleport players to `${prefix}_1..4` (checkpoint restarts). */
+  /** Teleport players to `${prefix}_<role>` if the level has one, else `${prefix}_1..4` (checkpoint restarts). */
   moveToMarkers(prefix: string): void {
     for (const p of this.players.values()) {
-      const m = this.level?.markers[`${prefix}_${p.slot + 1}`];
+      const role = this.run?.roles.get(p.slot)?.[0];
+      const m = (role ? this.level?.markers[`${prefix}_${role}`] : undefined) ?? this.level?.markers[`${prefix}_${p.slot + 1}`];
       if (!m) continue;
       p.motor.teleport({ x: m.pos.x, y: m.pos.y + 0.05, z: m.pos.z });
       p.motor.state.yaw = m.yaw;
@@ -282,7 +436,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   addPlayer(slot: number, spawn: Vec3, yaw = 0, loadout?: Loadout): SimPlayer {
     this.removePlayer(slot);
     const motor = new PlayerMotor(this.world, spawn, yaw);
-    const weapons = new WeaponUser(slot, loadout ?? DEFAULT_LOADOUTS[slot % DEFAULT_LOADOUTS.length]!);
+    const weapons = new WeaponUser(slot, loadout ?? this.roleLoadout(slot) ?? DEFAULT_LOADOUTS[slot % DEFAULT_LOADOUTS.length]!);
     weapons.infiniteReserve = this.infiniteReserve;
     const p: SimPlayer = {
       slot,
@@ -297,6 +451,10 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       stats: { kills: 0, downs: 0, revives: 0, deaths: 0, shots: 0, hits: 0, damage: 0, friendlyHits: 0 },
       pressedActs: 0,
       prompt: null,
+      promptProgress: -1,
+      cmdActions: 0,
+      drone: null,
+      hack: null,
     };
     this.players.set(slot, p);
     this.hitRefs.set(motor.collider.handle, { kind: 'player', slot });
@@ -341,6 +499,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       copyState(p.motor.state, p.prev);
       const cmd = commands.get(p.slot) ?? EMPTY_COMMAND;
       p.pressedActs = cmd.actions & ~p.prevCmd.actions;
+      p.cmdActions = cmd.actions;
       this.stepPlayer(p, cmd, dt);
       p.prevCmd = cmd;
     }
@@ -355,8 +514,16 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     if (this.run) {
       this.run.step(this.ctx);
       const o = this.run.phase === 'running' ? this.run.current : null;
-      for (const p of this.players.values()) p.prompt = o?.prompt && p.health.state === 'up' ? o.prompt(this.ctx, p) : null;
+      for (const p of this.players.values()) {
+        const pr = o?.prompt && p.health.state === 'up' ? o.prompt(this.ctx, p) : null;
+        p.prompt = typeof pr === 'string' ? pr : (pr?.text ?? null);
+        p.promptProgress = pr && typeof pr !== 'string' ? pr.progress : -1;
+        if (!p.prompt && p.health.state === 'up') p.prompt = this.devicePrompt(p);
+      }
     }
+    this.stepStrikes(dt);
+    this.stepMines();
+    this.stepWind(dt);
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i]!;
       if (e.alive || e.deadFor < CORPSE_TIME) continue;
@@ -398,12 +565,27 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       return;
     }
 
+    if (h.state !== 'up') {
+      if (p.drone) this.landDrone(p);
+      if (p.hack) this.stopHack(p);
+    }
+    if (p.drone || p.hack) {
+      // Flying or hacking: the body stays put and the guns stay down.
+      if (p.drone) this.flyDrone(p, cmd, dt);
+      else this.hackTick(p, cmd, dt);
+      p.interact = null;
+      p.motor.step({ ...EMPTY_COMMAND }, dt);
+      p.weapons.step({ ...EMPTY_COMMAND }, { ...EMPTY_COMMAND }, dt, p.motor.state, this);
+      return;
+    }
+
     let c = cmd;
     if (h.state === 'downed') {
       // Crawling with the sidearm: no jumping, sprinting, swapping, frags or melee.
       c = { ...c, actions: c.actions & ~(Act.Jump | Act.Crouch | Act.Sprint | Act.SprintHold | Act.Swap | Act.Melee | Act.Lethal | Act.Tactical | Act.Interact) };
     }
     const using = h.state === 'up' && this.updateInteract(p, cmd, dt);
+    if (h.state === 'up' && !p.interact && pressed(cmd, p.prevCmd, Act.Interact) && this.startDevice(p)) return;
     // X is "use" while something is in reach; tapping it doesn't also reload.
     if (p.interact || p.prompt) c = { ...c, actions: c.actions & ~Act.Reload };
     if (using) c = { ...c, moveX: 0, moveY: 0, actions: c.actions & ~(Act.Fire | Act.Ads | Act.Lethal | Act.Melee | Act.Swap) };
@@ -454,6 +636,138 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
     w.step(c, p.prevCmd, dt, m, this);
     if (pressed(cmd, p.prevCmd, Act.Ping)) this.ping(p);
+  }
+
+  /** Press Interact at a drone pad or a terminal: launch / start hacking. */
+  private startDevice(p: SimPlayer): boolean {
+    const roles = this.run?.roles.get(p.slot) ?? [];
+    for (const pad of this.dronePads) {
+      if (!pad.roles.some((r) => roles.includes(r)) || !this.ctx.inVolume(p, pad.volume)) continue;
+      p.drone = launch(pad.relay, p.motor.state.yaw);
+      this.emit({ type: 'drone', slot: p.slot, on: true });
+      return true;
+    }
+    for (const t of this.terminals.values()) {
+      if (t.done || t.slot >= 0 || !t.roles.some((r) => roles.includes(r)) || !this.ctx.inVolume(p, t.volume)) continue;
+      p.hack = t.id;
+      startHack(t, p.slot, this.rng);
+      return true;
+    }
+    return false;
+  }
+
+  /** What Interact does here, if a device is in reach (shown when the objective has no prompt). */
+  private devicePrompt(p: SimPlayer): string | null {
+    if (p.drone) return `{interact} land · {fire} mark · {lethal} strike (${this.strikeCharges} left)`;
+    if (p.hack) return null;
+    const roles = this.run?.roles.get(p.slot) ?? [];
+    if (this.dronePads.some((pad) => pad.roles.some((r) => roles.includes(r)) && this.ctx.inVolume(p, pad.volume))) return 'Press {interact} to fly the drone';
+    for (const t of this.terminals.values()) {
+      if (t.done || !t.roles.some((r) => roles.includes(r)) || !this.ctx.inVolume(p, t.volume)) continue;
+      return t.slot >= 0 ? null : t.hits > 0 ? 'Press {interact} to resume the upload' : 'Press {interact} to start the upload';
+    }
+    return null;
+  }
+
+  private flyDrone(p: SimPlayer, cmd: PlayerCommand, dt: number): void {
+    const d = p.drone!;
+    const b = this.level ? this.levelBounds() : undefined;
+    stepDrone(d, cmd, dt, b);
+    if (pressed(cmd, p.prevCmd, Act.Interact)) {
+      this.landDrone(p);
+      return;
+    }
+    const dir = viewDir(d.yaw, d.pitch);
+    if (pressed(cmd, p.prevCmd, Act.Fire) || pressed(cmd, p.prevCmd, Act.Ping)) this.droneMark(p, d.pos, dir);
+    if (pressed(cmd, p.prevCmd, Act.Lethal) && this.strikeCharges > 0) {
+      const hit = this.world.castRay(new RAPIER.Ray(d.pos, dir), 200, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
+      if (hit) {
+        const t = hit.timeOfImpact;
+        const pos = { x: d.pos.x + dir.x * t, y: d.pos.y + dir.y * t, z: d.pos.z + dir.z * t };
+        this.strikeCharges--;
+        this.strikes.push({ slot: p.slot, pos, left: DRONE.strikeDelay });
+        this.emit({ type: 'strike', slot: p.slot, pos: { ...pos }, delay: DRONE.strikeDelay });
+      }
+    }
+  }
+
+  /** Drone mark: reveal buried mines near where you aim, else a normal ping. */
+  private droneMark(p: SimPlayer, eye: Vec3, dir: Vec3): void {
+    const hit = this.world.castRay(new RAPIER.Ray(eye, dir), 200, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
+    const len = hit ? hit.timeOfImpact + 1 : 200;
+    let found = false;
+    for (const m of this.mines) {
+      if (!m.live || m.revealed || distToRay(m.pos, eye, dir, len) > DRONE.revealRadius) continue;
+      m.revealed = true;
+      found = true;
+      this.emit({ type: 'mineRevealed', slot: p.slot, pos: { ...m.pos } });
+    }
+    if (!found) this.pingFrom(p.slot, eye, dir, 200);
+  }
+
+  private levelBounds(): [number, number, number, number] | undefined {
+    const b = this.level?.boxes;
+    if (!b || b.length === 0) return undefined;
+    let x0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let z1 = -Infinity;
+    for (const box of b) {
+      x0 = Math.min(x0, box.pos.x - box.half.x);
+      z0 = Math.min(z0, box.pos.z - box.half.z);
+      x1 = Math.max(x1, box.pos.x + box.half.x);
+      z1 = Math.max(z1, box.pos.z + box.half.z);
+    }
+    return [x0, z0, x1, z1];
+  }
+
+  private stepStrikes(dt: number): void {
+    for (let i = this.strikes.length - 1; i >= 0; i--) {
+      const s = this.strikes[i]!;
+      s.left -= dt;
+      if (s.left > 0) continue;
+      this.strikes.splice(i, 1);
+      this.explode(s.slot, s.pos, DRONE.strikeRadius, DRONE.strikeInner, DRONE.strikeDamage);
+      for (const m of this.mines) if (m.live && Math.hypot(m.pos.x - s.pos.x, m.pos.z - s.pos.z) < DRONE.strikeRadius) this.detonateMine(m, s.slot);
+    }
+  }
+
+  /** Anyone walking onto a live mine sets it off. */
+  private stepMines(): void {
+    for (const m of this.mines) {
+      if (!m.live) continue;
+      for (const p of this.players.values()) {
+        if (p.health.state === 'dead') continue;
+        const s = p.motor.state.pos;
+        if (Math.hypot(s.x - m.pos.x, s.z - m.pos.z) < MINE.trigger && Math.abs(s.y - m.pos.y) < 1.2) {
+          this.detonateMine(m, -1);
+          break;
+        }
+      }
+    }
+  }
+
+  private detonateMine(m: Mine, owner: number): void {
+    if (!m.live) return;
+    m.live = false;
+    this.explode(owner, m.pos, MINE.radius, MINE.inner, MINE.damage);
+  }
+
+  private hackTick(p: SimPlayer, cmd: PlayerCommand, dt: number): void {
+    const t = this.terminals.get(p.hack!);
+    if (!t || t.done || pressed(cmd, p.prevCmd, Act.Ads)) {
+      this.stopHack(p);
+      return;
+    }
+    const r = stepHack(t, p.pressedActs, dt, this.rng);
+    if (r) this.emit({ type: 'hack', slot: p.slot, result: r });
+    if (t.done) this.stopHack(p);
+  }
+
+  private stopHack(p: SimPlayer): void {
+    const t = p.hack ? this.terminals.get(p.hack) : undefined;
+    if (t) t.slot = -1;
+    p.hack = null;
   }
 
   /**
@@ -523,9 +837,13 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   /** Mark what the player is looking at: an enemy (generously), else a spot in the world. */
   private ping(p: SimPlayer): void {
     const m = p.motor.state;
-    const eye = eyeOf(m);
-    const dir = viewDir(m.yaw + p.weapons.recoilYaw, m.pitch + p.weapons.recoilPitch);
-    const hit = this.world.castRay(new RAPIER.Ray(eye, dir), PING.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, p.motor.body);
+    this.pingFrom(p.slot, eyeOf(m), viewDir(m.yaw + p.weapons.recoilYaw, m.pitch + p.weapons.recoilPitch));
+  }
+
+  /** Ping along any ray (a player's eye, the drone camera, the rangefinder). */
+  private pingFrom(slot: number, eye: Vec3, dir: Vec3, range: number = PING.range): void {
+    const p = this.players.get(slot)!;
+    const hit = this.world.castRay(new RAPIER.Ray(eye, dir), range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, p.motor.body);
     const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
     if (ref?.kind === 'dummy' && ref.dummy.alive) {
       const d = ref.dummy;
@@ -540,7 +858,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         if (!e.alive) continue;
         const v = { x: e.chest.x - eye.x, y: e.chest.y - eye.y, z: e.chest.z - eye.z };
         const len = Math.hypot(v.x, v.y, v.z);
-        if (len > PING.range) continue;
+        if (len > range) continue;
         const angle = Math.acos(Math.min(1, (v.x * dir.x + v.y * dir.y + v.z * dir.z) / len));
         if (angle < bestAngle && this.clear(eye, e.chest)) {
           bestAngle = angle;
@@ -755,7 +1073,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     if (shooter) shooter.stats.shots++;
     this.makeNoise(slot, origin);
 
-    dirs.forEach((dir, i) => {
+    dirs.forEach((aim, i) => {
+      const dir = def.velocity ? this.ballisticDir(def.velocity, def.range, origin, aim, shooter?.motor.body) : aim;
       const ray = new RAPIER.Ray(origin, dir);
       const hit = this.world.castRayAndGetNormal(ray, def.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, shooter?.motor.body);
       const dist = hit ? hit.timeOfImpact : def.range;
@@ -772,7 +1091,13 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         tracer: tracer && i === 0,
         surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' || ref.kind === 'hostage' ? 'player' : 'target',
       });
-      if (!ref) return;
+      if (!ref) {
+        // A shot landing on a revealed mine sets it off.
+        for (const m of this.mines) {
+          if (m.live && m.revealed && Math.hypot(m.pos.x - end.x, m.pos.y - end.y, m.pos.z - end.z) < MINE.shotRadius) this.detonateMine(m, slot);
+        }
+        return;
+      }
       if (ref.kind === 'hostage') {
         any = true;
         friendly = true;
@@ -806,6 +1131,39 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       shooter.stats.damage += damage;
     }
     if (any) this.emit({ type: 'hit', slot, head, kill, damage, friendly: friendly && damage === 0 });
+  }
+
+  /**
+   * Where a long-range round really goes: it leaves along `aim`, then falls and
+   * drifts with the wind. The curved path is traced in short straight
+   * segments; returns the straight direction from the muzzle to where it lands,
+   * so the normal hit test along it finds the same thing.
+   */
+  private ballisticDir(velocity: number, range: number, origin: Vec3, aim: Vec3, exclude?: RAPIER.RigidBody): Vec3 {
+    const flags = RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC;
+    const cross = this.crosswind(aim);
+    const r = rightOf(aim);
+    const at = (d: number): Vec3 => {
+      const o = bulletOffset(d, velocity, cross);
+      return { x: origin.x + aim.x * d + r.x * o.drift, y: origin.y + aim.y * d - o.drop, z: origin.z + aim.z * d + r.z * o.drift };
+    };
+    const STEP = 8;
+    let a = origin;
+    let land = at(range);
+    for (let d = STEP; d <= range; d += STEP) {
+      const b = at(d);
+      const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      const dir = { x: (b.x - a.x) / len, y: (b.y - a.y) / len, z: (b.z - a.z) / len };
+      const hit = this.world.castRay(new RAPIER.Ray(a, dir), len, true, flags, undefined, undefined, exclude);
+      if (hit) {
+        land = { x: a.x + dir.x * hit.timeOfImpact, y: a.y + dir.y * hit.timeOfImpact, z: a.z + dir.z * hit.timeOfImpact };
+        break;
+      }
+      a = b;
+    }
+    // Aim a hair past the landing point so the straight test ray reaches it.
+    const len = Math.hypot(land.x - origin.x, land.y - origin.y, land.z - origin.z) || 1;
+    return { x: (land.x - origin.x) / len, y: (land.y - origin.y) / len, z: (land.z - origin.z) / len };
   }
 
   /** Damage a practice target or an enemy; returns it (for events) and whether it died. */
@@ -860,17 +1218,22 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     this.grenades.throw(slot, origin, dir);
   }
 
+  /** Rangefinder trigger: mark what it's pointed at, out to its full range. */
+  useTool(slot: number, origin: Vec3, dir: Vec3): void {
+    this.pingFrom(slot, origin, dir, 600);
+  }
+
   /**
    * Frag damage. Players' frags hurt enemies and targets (and players only with
    * friendly fire on). Enemy frags hurt players only. Walls block the blast.
    */
-  private explode(owner: number, pos: Vec3): void {
-    this.emit({ type: 'explosion', pos: { ...pos }, radius: FRAG.radius });
+  private explode(owner: number, pos: Vec3, radius: number = FRAG.radius, inner: number = FRAG.innerRadius, max: number = FRAG.maxDamage): void {
+    this.emit({ type: 'explosion', pos: { ...pos }, radius });
     const from = { x: pos.x, y: pos.y + 0.15, z: pos.z };
     const blast = (to: Vec3) => {
       const dist = Math.hypot(to.x - pos.x, to.y - pos.y, to.z - pos.z);
-      if (dist >= FRAG.radius || !this.clear(from, to)) return 0;
-      return explosionDamage(dist, FRAG.radius, FRAG.innerRadius, FRAG.maxDamage);
+      if (dist >= radius || !this.clear(from, to)) return 0;
+      return explosionDamage(dist, radius, inner, max);
     };
     let damage = 0;
     let kills = 0;

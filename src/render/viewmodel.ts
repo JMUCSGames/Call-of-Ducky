@@ -1,11 +1,21 @@
 import * as THREE from 'three';
+import { THEMES, type ThemeDef } from '../content/themes';
 import { WEAPONS, type WeaponDef, type WeaponModel } from '../content/weapons';
 
+/** Theme options for a gun model. `player` = the owner's color, for 'player' theme colors. */
+export interface GunLook {
+  theme: ThemeDef;
+  player: number;
+}
+
 /** Low-poly gun built from boxes. Origin = where the hand holds it; -Z = forward. */
-export function buildGunModel(m: WeaponModel): { group: THREE.Group; muzzle: THREE.Object3D; sightHeight: number } {
+export function buildGunModel(m: WeaponModel, look: GunLook = { theme: THEMES.classic, player: 0xffffff }): { group: THREE.Group; muzzle: THREE.Object3D; sightHeight: number } {
   const group = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ color: m.color, roughness: 0.55, metalness: 0.3 });
-  const accent = new THREE.MeshStandardMaterial({ color: m.accent, roughness: 0.8 });
+  const g = look.theme.gun;
+  const pick = (c: number | 'player' | null, own: number) => (c === 'player' ? look.player : (c ?? own));
+  const plastic = look.theme.figure === 'toy';
+  const mat = new THREE.MeshStandardMaterial({ color: pick(g.color, m.color), roughness: plastic ? 0.35 : 0.55, metalness: g.color === null ? 0.3 : 0 });
+  const accent = plastic ? mat : new THREE.MeshStandardMaterial({ color: pick(g.accent, m.accent), roughness: 0.8 });
   const box = (w: number, h: number, d: number, x: number, y: number, z: number, material = mat) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
     mesh.position.set(x, y, z);
@@ -43,8 +53,27 @@ export function buildGunModel(m: WeaponModel): { group: THREE.Group; muzzle: THR
     sightHeight = 0.08;
   }
 
+  let muzzleZ = -m.body + 0.06 - m.barrel - 0.02;
+  if (g.extra === 'hopper') {
+    // Paintball hopper, off to the left so it doesn't block the sights.
+    const hopper = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 8).scale(1, 0.8, 1.6), accent);
+    hopper.position.set(-0.06, 0.045, -m.body * 0.3);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.04, 8), mat);
+    neck.position.set(-0.035, 0.035, -m.body * 0.3);
+    neck.rotation.z = -1.0;
+    group.add(hopper, neck);
+  } else if (g.extra === 'plunger') {
+    // A rubber plunger cup on the muzzle.
+    const cupMat = new THREE.MeshStandardMaterial({ color: 0x9b2a1e, roughness: 0.5 });
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.03, 0.07, 14, 1, true).rotateX(-Math.PI / 2), cupMat);
+    cupMat.side = THREE.DoubleSide;
+    cup.position.set(0, 0.035, muzzleZ - 0.03);
+    group.add(cup);
+    muzzleZ -= 0.07;
+  }
+
   const muzzle = new THREE.Object3D();
-  muzzle.position.set(0, 0.035, -m.body + 0.06 - m.barrel - 0.02);
+  muzzle.position.set(0, 0.035, muzzleZ);
   group.add(muzzle);
   group.traverse((o) => (o.castShadow = false));
   return { group, muzzle, sightHeight };
@@ -90,20 +119,28 @@ export class Viewmodel {
   private swayX = 0;
   private swayY = 0;
 
-  constructor() {
+  constructor(look: GunLook = { theme: THEMES.classic, player: 0xffffff }) {
     this.scene.add(new THREE.HemisphereLight(0xe6eef5, 0x4a4238, 1.6));
     const key = new THREE.DirectionalLight(0xfff2dd, 1.6);
     key.position.set(1, 2, 1);
     this.scene.add(key, this.rig);
     for (const def of Object.values(WEAPONS)) {
-      const model = buildGunModel(def.model);
+      const model = buildGunModel(def.model, look);
       model.group.visible = false;
       this.rig.add(model.group);
       this.models.set(def.id, model);
     }
     this.flash = new THREE.Mesh(
       new THREE.PlaneGeometry(0.16, 0.16),
-      new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({
+        color: look.theme.shots.tracer === 'shooter' ? look.player : look.theme.shots.flash,
+        transparent: true,
+        // A glowing flash for guns; paint and poop are a solid puff.
+        blending: look.theme.shots.mark === 'hole' ? THREE.AdditiveBlending : THREE.NormalBlending,
+        opacity: look.theme.shots.mark === 'hole' ? 1 : 0.85,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
     );
     this.flash.visible = false;
     this.rig.add(this.flash); // re-parented to the current gun's muzzle in update()

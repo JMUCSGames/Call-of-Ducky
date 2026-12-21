@@ -32,6 +32,15 @@ export type SimEvent =
   | { type: 'objective'; index: number; id: string; phase: 'start' | 'complete' }
   /** Radio line / instruction. `slot` set: only that player sees it. */
   | { type: 'message'; text: string; seconds: number; slot?: number }
-  | { type: 'door'; id: string; pos: Vec3 }
+  /** A door opened (`breach`: blown in by a team) or a gate opened/closed. */
+  | { type: 'door'; id: string; pos: Vec3; open: boolean; breach: boolean }
+  /** A drone strike was called in; it lands after `delay` seconds. */
+  | { type: 'strike'; slot: number; pos: Vec3; delay: number }
+  /** A buried mine was spotted from the drone. */
+  | { type: 'mineRevealed'; slot: number; pos: Vec3 }
+  /** Hacking minigame: a beat hit, a wrong press, or the upload finished. */
+  | { type: 'hack'; slot: number; result: 'hit' | 'miss' | 'done' }
+  /** Launched (or landed) the recon drone. */
+  | { type: 'drone'; slot: number; on: boolean }
   | { type: 'hostageHit'; id: number; by: number; killed: boolean }
   | { type: 'slowMo'; seconds: number; scale: number };

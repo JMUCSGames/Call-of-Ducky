@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { Sfx } from './audio/sfx';
 import { DIFFICULTIES } from './content/enemies';
 import { MISSION_DEFS } from './content/missions';
-import { WEAPONS } from './content/weapons';
+import { THEMES, initialTheme, nextTheme, saveTheme, soften, weaponName, type ThemeDef, type ThemeId } from './content/themes';
+import { WEAPONS, type WeaponId } from './content/weapons';
 import { GameLoop } from './core/loop';
 import { DebugOverlay } from './debug/overlay';
 import { ASSIST_LEVELS } from './game/aimAssist';
@@ -11,10 +12,13 @@ import { assignRoles } from './game/mission/runtime';
 import type { MissionDef, RoleId } from './game/mission/types';
 import { DIFFICULTY_ORDER, Progress, formatTime } from './game/progress';
 import { HEALTH } from './game/player/health';
+import { DRONE } from './game/drone';
+import { HACK } from './game/hack';
+import { holdMils, viewDir } from './game/weapons/ballistics';
 import { Sim, type SimPlayer } from './game/sim';
 import { GameView } from './game/view';
 import { Btn } from './input/buttons';
-import { EMPTY_COMMAND, type PlayerCommand } from './input/command';
+import { Act, EMPTY_COMMAND, type PlayerCommand } from './input/command';
 import { GamepadManager } from './input/gamepadManager';
 import { glyph } from './input/glyphs';
 import { aimAssistName } from './input/settings';
@@ -29,7 +33,7 @@ import type { LevelData } from './world/level';
 
 type State = 'lobby' | 'playing' | 'paused' | 'results';
 
-const FIRE_MODE_LABEL = { auto: 'AUTO', semi: 'SEMI', pump: 'PUMP', bolt: 'BOLT' } as const;
+const FIRE_MODE_LABEL = { auto: 'AUTO', semi: 'SEMI', pump: 'PUMP', bolt: 'BOLT', tool: 'TOOL' } as const;
 
 /** What the lobby can start: LB/RB picks the mode, LT/RT the difficulty. */
 interface ModeDef {
@@ -65,6 +69,9 @@ export class App {
   private state: State = 'lobby';
   private readonly scene = new THREE.Scene();
   private levelSpec: LevelSpec;
+  /** Cosmetic theme (lobby: Y / R). The level is rebuilt when it changes. */
+  private themeId: ThemeId = initialTheme();
+  private levelTheme: ThemeId;
   private levelData: LevelData;
   private sim: Sim;
   private readonly sfx = new Sfx();
@@ -103,9 +110,12 @@ export class App {
   constructor(private readonly renderer: Renderer) {
     this.levelSpec = this.mode.level;
     this.levelData = buildLevelData(this.levelSpec);
-    this.level = buildLevelVisuals(this.scene, this.levelSpec);
+    this.levelTheme = this.themeId;
+    this.level = buildLevelVisuals(this.scene, this.levelSpec, this.theme);
     this.sim = this.createSim();
     this.view = new GameView(renderer, this.scene, this.level);
+    this.view.setTheme(this.theme);
+    this.sfx.style = this.theme.sound;
     this.kbm = new KeyboardMouseSource(renderer.canvas);
     this.hud = new Hud(document.getElementById('hud-root')!);
 
@@ -168,18 +178,23 @@ export class App {
     return MODES[this.modeIndex]!;
   }
 
+  private get theme(): ThemeDef {
+    return THEMES[this.themeId];
+  }
+
   private get difficulty() {
     return DIFFICULTIES[DIFFICULTY_ORDER[this.diffIndex]!];
   }
 
   /** Swap the level's visuals and data (lobby selection or mission start). */
   private useLevel(spec: LevelSpec): void {
-    if (spec === this.levelSpec && this.view) return;
-    if (spec !== this.levelSpec) {
+    if (spec === this.levelSpec && this.levelTheme === this.themeId && this.view) return;
+    if (spec !== this.levelSpec || this.levelTheme !== this.themeId) {
       disposeLevelVisuals(this.scene, this.level);
       this.levelSpec = spec;
+      this.levelTheme = this.themeId;
       this.levelData = buildLevelData(spec);
-      this.level = buildLevelVisuals(this.scene, spec);
+      this.level = buildLevelVisuals(this.scene, spec, this.theme);
     }
     this.view?.setLevel(this.level);
   }
@@ -299,6 +314,7 @@ export class App {
       if (d) this.diffIndex = Math.max(0, Math.min(DIFFICULTY_ORDER.length - 1, this.diffIndex + d));
       const r = s.source.rolePressed();
       if (r) this.cycleRole(s.index, r);
+      if (s.source.altPressed()) this.setTheme(nextTheme(this.themeId, 1));
     }
 
     // Leave: View / Back / − (Backspace on keyboard). A disconnected pad frees its slot in the lobby.
@@ -314,6 +330,7 @@ export class App {
       this.sfx.running +
       this.modeIndex +
       this.diffIndex +
+      this.themeId +
       [...this.lobbyRoles()].map(([s, r]) => `${s}${r}`).join() +
       (first?.source.kind ?? '');
     if (signature !== this.lobbySignature) {
@@ -328,7 +345,7 @@ export class App {
         this.sfx.running,
         {
           name: this.mode.name,
-          detail: this.mode.kind === 'range' ? this.mode.detail : `${this.mode.detail} ${DIFFICULTY_DETAIL[this.difficulty.id]}`,
+          detail: soften(this.theme, this.mode.kind === 'range' ? this.mode.detail : `${this.mode.detail} ${DIFFICULTY_DETAIL[this.difficulty.id]}`),
           prev: pad ? glyph(pad.profile.kind, Btn.LB) : 'Q',
           next: pad ? glyph(pad.profile.kind, Btn.RB) : 'E',
           stars: this.mode.mission ? this.progress.starText(this.mode.id) : '',
@@ -341,11 +358,21 @@ export class App {
                   next: pad ? glyph(pad.profile.kind, Btn.RT) : 'X',
                   ff: this.difficulty.friendlyFire,
                 },
+          theme: { name: this.theme.name, blurb: this.theme.blurb, key: pad ? glyph(pad.profile.kind, Btn.North) : 'R' },
         },
         this.lobbyRoleCards(),
       );
 
     }
+  }
+
+  /** Switch the cosmetic theme (lobby only): level, characters, effects and sounds. */
+  private setTheme(id: ThemeId): void {
+    this.themeId = id;
+    saveTheme(id);
+    this.view.setTheme(this.theme);
+    this.sfx.style = this.theme.sound;
+    this.useLevel(this.mode.level);
   }
 
   /** D-pad left/right changes that player's own aim assist level (lobby and pause). */
@@ -448,7 +475,7 @@ export class App {
             ...(this.sim.run ? [`<b>${this.mode.name}</b> · ${this.difficulty.name}`] : []),
             '<b>Start</b> / <b>Menu</b> / <b>+</b> to resume',
             '<b>View</b> / <b>Back</b> / <b>−</b> to leave the mission',
-            '<span style="opacity:.75">RT fire · LT aim · X reload · hold X revive / ammo · Y swap · RB frag · D-pad ▲ ping · RS melee · LS sprint</span>',
+            `<span style="opacity:.75">RT fire · LT aim · X reload · hold X revive / ammo · Y swap · RB ${this.theme.words.grenade.toLowerCase()} · D-pad ▲ ping · RS melee · LS sprint</span>`,
             '<span style="opacity:.6">Keyboard: P to resume, Backspace to leave · F revive · Q ping</span>',
           ];
     if (lost.length === 0) {
@@ -502,13 +529,14 @@ export class App {
         : this.retryCheckpoint > 0
           ? `<b>${a}</b> retry from checkpoint · <b>${y}</b> restart the mission · <b>${back}</b> back to the lobby`
           : `<b>${a}</b> try again · <b>${back}</b> back to the lobby`;
-      this.results.render({ title: won ? 'MISSION COMPLETE' : 'MISSION FAILED', won, summary, reason: won ? undefined : run.failReason, stars, rows, hints });
+      const reason = won || !run.failReason ? undefined : soften(this.theme, run.failReason);
+      this.results.render({ title: won ? 'MISSION COMPLETE' : 'MISSION FAILED', won, summary, reason, stars, rows, hints, killsLabel: this.theme.words.kills });
     } else {
       const arena = this.sim.arena!;
       const won = arena.phase === 'won';
       this.retryCheckpoint = 0;
       const summary = `Arena · ${diff} · ${won ? `all ${arena.total} waves` : `reached wave ${arena.wave} of ${arena.total}`} · ${formatTime(arena.time)}`;
-      this.results.render({ title: won ? 'ARENA CLEARED' : 'MISSION FAILED', won, summary, rows, hints: `<b>${a}</b> play again · <b>${back}</b> back to the lobby` });
+      this.results.render({ title: won ? 'ARENA CLEARED' : 'MISSION FAILED', won, summary, rows, hints: `<b>${a}</b> play again · <b>${back}</b> back to the lobby`, killsLabel: this.theme.words.kills });
     }
     this.setState('results');
   }
@@ -556,8 +584,11 @@ export class App {
         mission: this.missionLine(),
         objective: this.objectiveFor(p, s.source),
         radio: this.radio.find((r) => r.slot === undefined || r.slot === s.index)?.text ?? null,
+        drone: p.drone ? `<div class="info">DRONE · ${Math.round(Math.hypot(p.drone.pos.x - p.drone.relay.x, p.drone.pos.z - p.drone.relay.z))}/${DRONE.range} m · STRIKES ${this.sim.strikeCharges}</div>` : null,
+        hack: this.hackFor(p, s.source),
+        rangefinder: this.rangefinderFor(p, w.def.id === 'rangefinder' && w.ads > 0.85),
         weapon: {
-          name: w.def.name,
+          name: weaponName(this.theme, w.def.id as WeaponId, w.def.name),
           mag: w.mag.mag,
           magSize: w.def.magSize,
           reserve: w.mag.reserve,
@@ -566,7 +597,7 @@ export class App {
           spreadPx: this.view.spreadToPixels(s.index, w.spread(moving)),
           infinite: w.infiniteReserve,
           inventory: w.loadout.map((id, i) => ({
-            name: WEAPONS[id].name,
+            name: weaponName(this.theme, id, WEAPONS[id].name),
             mode: FIRE_MODE_LABEL[WEAPONS[id].fireMode],
             mag: w.ammo[i]!.mag,
             reserve: w.ammo[i]!.reserve,
@@ -574,6 +605,8 @@ export class App {
           })),
           ads: w.ads,
           scoped: w.def.scope && w.ads > 0.85,
+          milPx: w.def.id === 'longshot' ? this.view.spreadToPixels(s.index, 0.001 / (Math.PI / 180)) : 0,
+          tool: w.def.fireMode === 'tool',
         },
       });
     }
@@ -597,12 +630,29 @@ export class App {
     });
   }
 
-  /** Replace {fire} {ads} {interact} {ping} with this player's button names. */
-  private glyphs(text: string, src: InputSource): string {
+  /** This player's name for a button: {fire} {ads} {interact} {ping} {lethal} {swap}. */
+  private keyNames(src: InputSource): Record<string, string> {
     const pad = src instanceof PadSource ? src.pad : null;
-    const keys: Record<string, string> = pad
-      ? { fire: glyph(pad.profile.kind, Btn.RT), ads: glyph(pad.profile.kind, Btn.LT), interact: glyph(pad.profile.kind, Btn.West), ping: 'D-pad ▲' }
-      : { fire: 'Left mouse', ads: 'Right mouse', interact: 'F', ping: 'Q' };
+    if (pad) {
+      const k = pad.profile.kind;
+      return {
+        fire: glyph(k, Btn.RT),
+        ads: glyph(k, Btn.LT),
+        interact: glyph(k, Btn.West),
+        ping: 'D-pad ▲',
+        lethal: glyph(k, Btn.RB),
+        swap: glyph(k, Btn.North),
+        jump: glyph(k, Btn.South),
+        crouch: glyph(k, Btn.East),
+        reload: glyph(k, Btn.West),
+      };
+    }
+    return { fire: 'Left mouse', ads: 'Right mouse', interact: 'F', ping: 'Q', lethal: 'G', swap: 'E', jump: 'Space', crouch: 'C', reload: 'R' };
+  }
+
+  /** Replace {fire} {ads} {interact} … with this player's button names. */
+  private glyphs(text: string, src: InputSource): string {
+    const keys = this.keyNames(src);
     return escHtml(text).replace(/\{(\w+)\}/g, (m, k: string) => (keys[k] ? `<b>${keys[k]}</b>` : m));
   }
 
@@ -610,7 +660,7 @@ export class App {
     const run = this.sim.run;
     if (!run || run.phase !== 'running') return null;
     const text = run.textFor(run.roles.get(p.slot) ?? []);
-    return text ? this.glyphs(text, src) : null;
+    return text ? this.glyphs(soften(this.theme, text), src) : null;
   }
 
   private spectating(p: SimPlayer): string | null {
@@ -619,9 +669,33 @@ export class App {
     return q ? `P${q.slot + 1}` : null;
   }
 
+  /** The upload minigame for a player at a terminal. */
+  private hackFor(p: SimPlayer, src: InputSource): HudPlayer['hack'] {
+    const t = p.hack ? this.sim.terminals.get(p.hack) : undefined;
+    if (!t) return null;
+    const names = this.keyNames(src);
+    const act = HACK.buttons[t.button]!;
+    const key = act === Act.Jump ? names.jump : act === Act.Crouch ? names.crouch : act === Act.Reload ? names.reload : names.swap;
+    return { button: key!, beat: t.t / t.period, hits: t.hits, needed: t.needed, last: t.lastAge < 0.25 ? t.last : null, stop: names.ads! };
+  }
+
+  /** Rangefinder readout: range, crosswind and the holdover for the long rifle, and what's under the reticle. */
+  private rangefinderFor(p: SimPlayer, aiming: boolean): string | null {
+    if (!aiming) return null;
+    const r = this.sim.rangefind(p.slot);
+    if (!r) return 'RANGE ---';
+    const m = p.motor.state;
+    const cross = this.sim.crosswind(viewDir(m.yaw, m.pitch));
+    const hold = holdMils(r.dist, WEAPONS.longshot.velocity!, cross);
+    const wind = Math.abs(cross) < 0.3 ? 'CALM' : `${Math.abs(cross).toFixed(1)} m/s ${cross > 0 ? '→' : '←'}`;
+    const lr = Math.abs(hold.left) < 0.05 ? '0' : `${Math.abs(hold.left).toFixed(1)} ${hold.left > 0 ? 'L' : 'R'}`;
+    const tag = r.enemy === 'hvt' ? ' · <span class="tgt">TARGET</span>' : r.enemy === 'guard' ? ' · <span class="grd">GUARD</span>' : '';
+    return `${Math.round(r.dist)} m · WIND ${wind}${tag}<br>HOLD ${hold.up.toFixed(1)} UP · ${lr}`;
+  }
+
   private interactPrompt(p: SimPlayer, src: InputSource): HudPlayer['interact'] {
     const it = p.interact;
-    if (!it) return p.prompt ? { html: this.glyphs(p.prompt, src), progress: 0 } : null;
+    if (!it) return p.prompt ? { html: this.glyphs(p.prompt, src), progress: Math.max(0, p.promptProgress) } : null;
     const key = src instanceof PadSource && src.pad ? glyph(src.pad.profile.kind, Btn.West) : 'F';
     const what = it.kind === 'revive' ? `revive P${it.target + 1}` : 'ammo';
     return { html: `Hold <b>${key}</b> to ${what}`, progress: it.progress };
@@ -646,6 +720,18 @@ export class App {
       } else {
         add({ x: s.pos.x, y: s.pos.y + s.eyeHeight + 0.55, z: s.pos.z }, 'teammate', color, `P${q.slot + 1}`, false);
       }
+    }
+    // Strikes on the way: everyone gets a warning where they'll land.
+    for (const st of this.sim.strikes) add({ ...st.pos, y: st.pos.y + 0.5 }, 'strike', '#ff6b3d', `STRIKE ${st.left.toFixed(1)}s`, true);
+    for (const mine of this.sim.mines) {
+      if (mine.live && mine.revealed && Math.hypot(mine.pos.x - me.x, mine.pos.z - me.z) < 40) add({ ...mine.pos, y: mine.pos.y + 0.4 }, 'mine', '#ff3b2f', 'MINE', false);
+    }
+    // Drone thermal: enemies and buried mines show up as heat.
+    if (p.drone) {
+      const d = p.drone.pos;
+      const near = (q: { x: number; z: number }) => Math.hypot(q.x - d.x, q.z - d.z) < DRONE.thermalRange;
+      for (const e of this.sim.enemies) if (e.alive && near(e.pos)) add({ ...e.pos, y: e.pos.y + 1 }, 'heat', '#ff8030', '', false);
+      for (const mine of this.sim.mines) if (mine.live && !mine.revealed && near(mine.pos)) add(mine.pos, 'heat', '#ff8030', '?', false);
     }
     const run = this.sim.run;
     const o = run?.phase === 'running' ? run.current : null;
@@ -741,13 +827,17 @@ export class App {
         this.sfx.wave(e.phase === 'cleared');
         break;
       case 'message':
-        this.radio.unshift({ text: e.text, left: e.seconds, slot: e.slot });
+        this.radio.unshift({ text: soften(this.theme, e.text), left: e.seconds, slot: e.slot });
         break;
       case 'objective':
         if (e.phase === 'complete') this.sfx.wave(true);
         break;
       case 'door': {
-        this.view.openDoor(e.id);
+        this.view.setDoor(e.id, e.open);
+        if (!e.breach) {
+          this.sfx.ping(this.panFor(this.nearestPlayer(e.pos).slot), !e.open);
+          break;
+        }
         const near = this.nearestPlayer(e.pos);
         this.sfx.explosion(this.panFor(near.slot), 0.6);
         for (const p of this.sim.players.values()) {
@@ -757,8 +847,23 @@ export class App {
         }
         break;
       }
+      case 'strike':
+        this.sfx.strike(0);
+        this.radio.unshift({ text: `Strike inbound: ${e.delay.toFixed(0)} seconds. Clear the marked area!`, left: 2.5 });
+        break;
+      case 'mineRevealed':
+        this.sfx.ping(this.panFor(e.slot), true);
+        this.radio.unshift({ text: 'Mine marked: shoot it from a distance or walk around it.', left: 2.5 });
+        break;
+      case 'hack':
+        this.sfx.hack(this.panFor(e.slot), e.result);
+        if (e.result === 'hit' || e.result === 'miss') this.rumble(e.slot, e.result === 'miss' ? 0.5 : 0.15, 0.2, 60);
+        break;
+      case 'drone':
+        this.sfx.drone(this.panFor(e.slot), e.on);
+        break;
       case 'hostageHit':
-        if (e.by >= 0) this.radio.unshift({ text: e.killed ? 'You killed a hostage!' : 'Check your fire! You hit a hostage!', left: 2.5, slot: e.by });
+        if (e.by >= 0) this.radio.unshift({ text: soften(this.theme, e.killed ? 'You killed a hostage!' : 'Check your fire! You hit a hostage!'), left: 2.5, slot: e.by });
         break;
       case 'missionEnd':
         this.sfx.wave(e.won);

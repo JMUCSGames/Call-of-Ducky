@@ -2,7 +2,7 @@
  * Weapon tuning (PLAN.md §5). Pure data: the sim reads these, the view builds
  * viewmodels from `model`. Angles in degrees, times in seconds, distances in meters.
  */
-export type FireMode = 'auto' | 'semi' | 'pump' | 'bolt';
+export type FireMode = 'auto' | 'semi' | 'pump' | 'bolt' | 'tool';
 
 export interface WeaponDef {
   id: string;
@@ -57,6 +57,10 @@ export interface WeaponDef {
   /** Rumble per shot [strong, weak, ms]. */
   rumble: [number, number, number];
   model: WeaponModel;
+  /** Muzzle velocity, m/s: the round drops and drifts with the wind (Long Shot). Unset = hitscan. */
+  velocity?: number;
+  /** Not a gun: the trigger uses the tool (the rangefinder marks what you look at). */
+  tool?: 'rangefinder';
 }
 
 /** Low-poly viewmodel built from boxes (PLAN.md §8). Units: meters. */
@@ -233,6 +237,72 @@ export const WEAPONS = {
     scope: false,
     rumble: [0.15, 0.25, 50],
     model: { color: 0x2b2e33, accent: 0x2b2e33, body: 0.18, barrel: 0.02, stock: 0, mag: 0.1, optic: false },
+  },
+  longshot: {
+    id: 'longshot',
+    name: 'Farsight .408',
+    fireMode: 'bolt',
+    rpm: 40,
+    magSize: 5,
+    reserve: 30,
+    damage: 150,
+    headMultiplier: 2,
+    pellets: 1,
+    falloffStart: 600,
+    falloffEnd: 700,
+    minDamage: 150,
+    range: 600,
+    hipSpread: 5,
+    adsSpread: 0,
+    moveSpread: 2,
+    bloomPerShot: 0,
+    maxBloom: 0,
+    recoil: { pitch: 4.5, yaw: 0.6, recovery: 0.9 },
+    adsTime: 0.4,
+    adsZoom: 7,
+    adsLook: 0.22,
+    reloadTime: 2.0,
+    reloadEmptyTime: 2.4,
+    swapTime: 0.6,
+    moveMult: 0.85,
+    adsMoveMult: 0.3,
+    scope: true,
+    rumble: [0.9, 0.5, 160],
+    model: { color: 0x4a4a3a, accent: 0x6b5a45, body: 0.44, barrel: 0.5, stock: 0.26, mag: 0.08, optic: true },
+    velocity: 380,
+  },
+  rangefinder: {
+    id: 'rangefinder',
+    name: 'Rangefinder',
+    fireMode: 'tool',
+    rpm: 300,
+    magSize: 1,
+    reserve: 0,
+    damage: 0,
+    headMultiplier: 1,
+    pellets: 1,
+    falloffStart: 0,
+    falloffEnd: 1,
+    minDamage: 0,
+    range: 600,
+    hipSpread: 0,
+    adsSpread: 0,
+    moveSpread: 0,
+    bloomPerShot: 0,
+    maxBloom: 0,
+    recoil: { pitch: 0, yaw: 0, recovery: 1 },
+    adsTime: 0.25,
+    adsZoom: 8,
+    adsLook: 0.25,
+    reloadTime: 0,
+    reloadEmptyTime: 0,
+    swapTime: 0.35,
+    moveMult: 1,
+    adsMoveMult: 0.5,
+    scope: true,
+    rumble: [0, 0.15, 30],
+    model: { color: 0x2f3a2c, accent: 0x1c1f22, body: 0.16, barrel: 0, stock: 0, mag: 0, optic: true },
+    tool: 'rangefinder',
   },
 } satisfies Record<string, WeaponDef>;
 

@@ -4,7 +4,8 @@
  */
 import { Act } from '../../input/command';
 import type { DummySpec } from '../targets';
-import type { Action, Condition, MissionCtx, RoleId, SpawnSpec } from './types';
+import type { SimPlayer } from '../sim';
+import type { Action, Condition, MissionCtx, Prompt, RoleId, SpawnSpec } from './types';
 
 // ---------------------------------------------------------------- conditions
 
@@ -118,6 +119,86 @@ export function pressTogether(stations: Station[], window = 0.6): Together {
   return cond;
 }
 
+/**
+ * A hold-to-use device (valve, relay, pump): someone with one of `roles` (any
+ * role if empty) holds Interact in the volume for `seconds`. Progress is kept if
+ * they let go. Latches done and runs `onDone` once.
+ */
+export interface Device extends Condition {
+  readonly done: boolean;
+  readonly progress: number;
+  /** Can this player use it right now? */
+  usable(ctx: MissionCtx, p: SimPlayer): boolean;
+  /** "Hold X to …" with progress, for a player at the device, else null. */
+  prompt(ctx: MissionCtx, p: SimPlayer, text: string): Prompt | null;
+}
+
+export function holdDevice(roles: RoleId[], volume: string, seconds: number, onDone?: (ctx: MissionCtx) => void): Device {
+  let progress = 0;
+  let done = false;
+  const usable = (ctx: MissionCtx, p: SimPlayer) => {
+    if (done || p.health.state !== 'up' || p.drone || p.hack) return false;
+    const mine = ctx.run.roles.get(p.slot) ?? [];
+    return (roles.length === 0 || roles.some((r) => mine.includes(r))) && ctx.inVolume(p, volume);
+  };
+  const dev = ((ctx: MissionCtx) => {
+    if (done) return true;
+    if ([...ctx.sim.players.values()].some((p) => usable(ctx, p) && ctx.held(p, Act.Interact))) {
+      progress = Math.min(1, progress + ctx.dt / seconds);
+      if (progress >= 1) {
+        done = true;
+        onDone?.(ctx);
+      }
+    }
+    return done;
+  }) as Device;
+  Object.defineProperties(dev, { done: { get: () => done }, progress: { get: () => progress } });
+  dev.usable = usable;
+  dev.prompt = (ctx, p, text) => (usable(ctx, p) ? { text, progress } : null);
+  return dev;
+}
+
+/** Runs `act` now and then every `seconds` while the objective lasts. Always true (combine with allOf). */
+export function every(seconds: number, act: Action): Condition {
+  let next = 0;
+  return (ctx) => {
+    if (ctx.run.objectiveTime >= next) {
+      next = ctx.run.objectiveTime + seconds;
+      act.run(ctx, false);
+    }
+    return true;
+  };
+}
+
+/** Enemies with this tag still alive. */
+export function aliveTagged(ctx: MissionCtx, tag: string): number {
+  return ctx.sim.enemies.filter((e) => e.alive && e.tag === tag).length;
+}
+
+/** Every player with any of these roles who is still in the fight stands in the volume (and at least one does). */
+export function rolesIn(roles: RoleId[], volume: string): Condition {
+  return (ctx) => {
+    const ps = [...ctx.sim.players.values()].filter((p) => p.health.state !== 'dead' && (ctx.run.roles.get(p.slot) ?? []).some((r) => roles.includes(r)));
+    return ps.length > 0 && ps.every((p) => ctx.inVolume(p, volume));
+  };
+}
+
+/** Seconds counted only while `cond` holds; true once it reaches `seconds`. */
+export function heldFor(seconds: number, cond: Condition): Condition & { readonly progress: number } {
+  let t = 0;
+  const c = ((ctx: MissionCtx) => {
+    if (cond(ctx)) t += ctx.dt;
+    return t >= seconds;
+  }) as Condition & { progress: number };
+  Object.defineProperty(c, 'progress', { get: () => Math.min(1, t / seconds) });
+  return c;
+}
+
+/** One player, holding every core role. */
+export function solo(ctx: MissionCtx): boolean {
+  return ctx.sim.players.size === 1;
+}
+
 // ---------------------------------------------------------------- actions
 
 function action(run: (ctx: MissionCtx, resume: boolean) => void): Action {
@@ -151,6 +232,11 @@ export function spawnTargets(tag: string, markers: string[], opts: Partial<Dummy
 
 export function openDoors(...ids: string[]): Action {
   return action((ctx) => ids.forEach((id) => ctx.sim.openDoor(id)));
+}
+
+/** Open gates (no breach blast). */
+export function openGates(...ids: string[]): Action {
+  return action((ctx) => ids.forEach((id) => ctx.sim.openDoor(id, false)));
 }
 
 /** Slow motion for `seconds` of sim time at `scale` speed. */
@@ -215,4 +301,32 @@ export function nearHostage(ctx: MissionCtx, slot: number, range = 2): boolean {
 /** Someone next to a captive hostage pressed Interact. */
 export function hostageFreed(): Condition {
   return (ctx) => [...ctx.sim.players.values()].some((p) => ctx.pressed(p, Act.Interact) && nearHostage(ctx, p.slot));
+}
+
+/** A marker's point, or the floor of a trigger volume. */
+export function pointOf(ctx: MissionCtx, name: string): { x: number; y: number; z: number } {
+  const v = ctx.sim.level?.volumes[name];
+  return v ? { x: v.pos.x, y: v.pos.y - v.half.y, z: v.pos.z } : ctx.marker(name);
+}
+
+/** Send every idle enemy with this tag toward a marker or volume (counter-attacks, reinforcements). */
+export function alertTag(tag: string, at: string): Action {
+  return action((ctx, resume) => {
+    if (resume) return;
+    const pos = pointOf(ctx, at);
+    for (const e of ctx.sim.enemies) if (e.alive && e.tag === tag && e.state === 'patrol') e.alert(-1, pos);
+  });
+}
+
+/** Enemy count for a squad: grows with players and difficulty, clamped. */
+export function scaled(ctx: MissionCtx, base: number, max: number): number {
+  return Math.min(max, Math.max(2, Math.round((base + ctx.sim.players.size) * ctx.sim.difficulty.countMult)));
+}
+
+/** Spawn specs for `n` riflemen at `prefix_1..n` (wrapping round the markers that exist). */
+export function riflemen(ctx: MissionCtx, prefix: string, n: number, offset = 0): SpawnSpec[] {
+  const names = Object.keys(ctx.sim.level!.markers).filter((k) => k.startsWith(`${prefix}_`));
+  const out: SpawnSpec[] = [];
+  for (let i = 0; i < n; i++) out.push({ type: 'rifleman', at: `${prefix}_${((i + offset) % names.length) + 1}` });
+  return out;
 }

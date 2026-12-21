@@ -70,6 +70,10 @@ export class Enemy {
   tag = '';
   /** Holds its post: turns and shoots but never moves (hostage guards). */
   anchored = false;
+  /** Unaware: strolls around home and ignores everything until damaged or `wake()`n (Long Shot). */
+  passive = false;
+  /** High-value target (Long Shot): only a spotter's rangefinder tells it apart. */
+  hvt = false;
 
   // What it knows.
   target = -1;
@@ -151,7 +155,7 @@ export class Enemy {
 
   /** Heard gunfire, or a squadmate called out a position. */
   alert(slot: number, pos: Vec3): void {
-    if (!this.alive || this.visible) return;
+    if (!this.alive || this.visible || this.passive) return;
     this.target = slot;
     this.lastKnown = { ...pos };
     this.infoAge = 0;
@@ -162,11 +166,17 @@ export class Enemy {
   damage(amount: number, attacker: number, from: Vec3): boolean {
     if (!this.alive) return false;
     this.health -= amount;
+    this.passive = false;
     if (!this.visible) this.alert(attacker, from);
     if (this.health > 0) return false;
     this.alive = false;
     this.motor.setEnabled(false);
     return true;
+  }
+
+  /** Raise the alarm: a passive enemy starts paying attention. */
+  wake(): void {
+    this.passive = false;
   }
 
   // ------------------------------------------------------------ tick
@@ -180,6 +190,10 @@ export class Enemy {
     this.prev.eyeHeight = s.eyeHeight;
     if (!this.alive) {
       this.deadFor += dt;
+      return;
+    }
+    if (this.passive) {
+      this.drive(dt, this.anchored ? null : this.patrol(dt, ctx), undefined);
       return;
     }
     this.stateTime += dt;

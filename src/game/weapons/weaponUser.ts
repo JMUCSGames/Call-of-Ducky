@@ -18,6 +18,8 @@ export interface WeaponWorld {
   fireShot(slot: number, def: WeaponDef, origin: Vec3, dirs: Vec3[], tracer: boolean): void;
   melee(slot: number, origin: Vec3, dir: Vec3): boolean;
   throwGrenade(slot: number, origin: Vec3, dir: Vec3): void;
+  /** Pull the trigger on a tool (the rangefinder marks what you look at). */
+  useTool(slot: number, origin: Vec3, dir: Vec3): void;
 }
 
 interface Ammo {
@@ -146,7 +148,10 @@ export class WeaponUser {
     // Fire (RT).
     const trigger = d.fireMode === 'auto' ? has(cmd, Act.Fire) : pressed(cmd, prev, Act.Fire);
     const canFire = !busy && !this.reloading && this.sprintOut <= 0 && !m.sprinting && this.cooldown <= 0;
-    if (trigger && canFire) {
+    if (trigger && canFire && d.tool) {
+      this.cooldown = 60 / d.rpm;
+      world.useTool(this.slot, eyeOf(m), viewDir(m.yaw, m.pitch));
+    } else if (trigger && canFire) {
       if (this.mag.mag <= 0) {
         if (pressed(cmd, prev, Act.Fire)) world.emit({ type: 'dryFire', slot: this.slot });
         this.startReload(world);
@@ -179,7 +184,7 @@ export class WeaponUser {
 
   /** Any reserve or frags missing? */
   needsAmmo(): boolean {
-    return this.grenades < FRAG.count || this.loadout.some((id, i) => this.ammo[i]!.reserve < WEAPONS[id].reserve);
+    return this.grenades < FRAG.count || this.loadout.some((id, i) => !(WEAPONS[id] as WeaponDef).tool && this.ammo[i]!.reserve < WEAPONS[id].reserve);
   }
 
   /** Ammo crate / end of wave: reserves and frags back to full (magazines are left alone). */
@@ -191,6 +196,7 @@ export class WeaponUser {
   private startReload(world: WeaponWorld): void {
     if (this.reloading || this.swapLeft > 0) return;
     const d = this.def;
+    if (d.tool) return;
     if (this.mag.mag >= d.magSize || (this.mag.reserve <= 0 && !this.infiniteReserve)) return;
     const empty = this.mag.mag === 0;
     this.reloadTotal = this.reloadLeft = empty ? d.reloadEmptyTime : d.reloadTime;

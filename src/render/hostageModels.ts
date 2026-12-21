@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { THEMES, type ThemeDef } from '../content/themes';
 import type { Hostage } from '../game/hostage';
 
 interface HostageMesh {
@@ -18,14 +19,26 @@ export class HostageModels {
   private readonly headGeo = new THREE.SphereGeometry(0.18, 10, 8);
   private readonly armGeo = new THREE.CapsuleGeometry(0.07, 0.5, 2, 6);
   private readonly markerGeo = new THREE.CircleGeometry(0.9, 12).rotateX(-Math.PI / 2);
-  private readonly bodyMat = new THREE.MeshStandardMaterial({ color: 0xf07b22, roughness: 0.8 });
-  private readonly skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a77e, roughness: 0.9 });
+  private readonly bodyMat: THREE.MeshStandardMaterial;
+  private readonly skinMat: THREE.MeshStandardMaterial;
   private readonly markerMat = new THREE.MeshBasicMaterial({ color: 0x5fd068 });
 
   constructor(
     private readonly scene: THREE.Scene,
     private readonly mapLayer: number,
-  ) {}
+    theme: ThemeDef = THEMES.classic,
+  ) {
+    const toy = theme.figure === 'toy';
+    this.bodyMat = new THREE.MeshStandardMaterial({ color: theme.hostage.body, roughness: toy ? 0.35 : 0.8 });
+    this.skinMat = toy ? this.bodyMat : new THREE.MeshStandardMaterial({ color: theme.hostage.skin, roughness: 0.9 });
+  }
+
+  /** Free shared geometry and materials (the theme changed). */
+  dispose(): void {
+    this.reset();
+    for (const g of [this.bodyGeo, this.headGeo, this.armGeo, this.markerGeo]) g.dispose();
+    for (const m of new Set([this.bodyMat, this.skinMat, this.markerMat])) m.dispose();
+  }
 
   sync(hostages: readonly Hostage[], alpha: number): void {
     const seen = new Set<number>();

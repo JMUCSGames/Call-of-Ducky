@@ -511,3 +511,173 @@ body {
 .lobby .slot .role small { display: block; font-weight: 400; color: #cfd8dc; font-size: 0.75em; }
 .results .stars { color: #ffd54a; font-size: 2em; letter-spacing: 0.2em; }
 .results .reason { color: #ffb4a8; font-weight: 700; }
+
+/* Lobby theme picker. */
+.lobby .mode .theme { display: block; margin-top: 0.3em; font-size: 0.75em; }
+.lobby .mode .theme b { margin-right: 0.4em; }
+.lobby .mode .theme span { min-width: 0; color: #9be7ff; }
+.lobby .mode .theme small { display: inline; margin-left: 0.4em; }
+
+/* ---- M5 mission HUD ---- */
+
+/* Recon drone: thermal tint, scanlines, a status line at the bottom. */
+.hud-drone {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+}
+.hud-drone::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.12) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse at center, rgba(20, 40, 60, 0.15) 40%, rgba(5, 10, 20, 0.6) 100%);
+  mix-blend-mode: multiply;
+}
+.hud-view.flying::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: rgba(40, 90, 140, 0.28);
+  mix-blend-mode: color;
+}
+.hud-drone .info {
+  position: absolute;
+  left: 50%;
+  bottom: 8%;
+  transform: translateX(-50%);
+  z-index: 2;
+  font-size: clamp(12px, 1.7vh, 24px);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #c8f0ff;
+  text-shadow: 0 1px 2px #000;
+  white-space: nowrap;
+}
+.hud-view.flying .hud-cross i { background: #c8f0ff; }
+.hud-marker.heat .icon {
+  width: 1.3em;
+  height: 1.8em;
+  transform: none;
+  border-radius: 45% 45% 40% 40%;
+  background: radial-gradient(circle at 50% 40%, #fff6c0 0, #ffb030 35%, #ff4020 70%, transparent 72%);
+  box-shadow: none;
+}
+.hud-marker.mine .icon {
+  width: 1em;
+  height: 1em;
+  border-radius: 50%;
+  transform: none;
+  background: #ff3b2f;
+  box-shadow: 0 0 0 2px #000, 0 0 10px 3px rgba(255, 59, 47, 0.8);
+  animation: hud-pulse 0.5s ease-in-out infinite alternate;
+}
+.hud-marker.mine .label { color: #ff8a80; }
+.hud-marker.strike .icon {
+  width: 1.6em;
+  height: 1.6em;
+  border-radius: 50%;
+  transform: none;
+  background: transparent;
+  border: 3px dashed #ff6b3d;
+  box-shadow: none;
+  animation: hud-pulse 0.3s ease-in-out infinite alternate;
+}
+.hud-marker.strike .label { color: #ff6b3d; }
+
+/* Hacking minigame, center screen. */
+.hud-hack {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: none;
+  text-align: center;
+  font-size: clamp(14px, 2.2vh, 30px);
+  color: #9fffd0;
+  text-shadow: 0 1px 2px #000;
+}
+.hud-view.hacking .hud-cross { display: none !important; }
+.hud-hack .beat {
+  position: relative;
+  width: 4em;
+  height: 4em;
+  margin: 0 auto 0.6em;
+}
+.hud-hack .btn {
+  position: absolute;
+  inset: 0.6em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(0, 30, 20, 0.75);
+  border: 3px solid #9fffd0;
+  font-size: 1.3em;
+  color: #fff;
+}
+.hud-hack .ring {
+  position: absolute;
+  inset: 0.6em;
+  border-radius: 50%;
+  border: 3px solid rgba(159, 255, 208, 0.8);
+}
+.hud-hack.hit .btn { background: #2bb673; }
+.hud-hack.miss .btn { background: #c0392b; border-color: #ff8a80; }
+.hud-hack .bar {
+  width: 12em;
+  height: 0.5em;
+  margin: 0 auto 0.4em;
+  background: rgba(0, 0, 0, 0.5);
+  border-radius: 0.25em;
+  overflow: hidden;
+  --p: 0;
+}
+.hud-hack .bar::before {
+  content: '';
+  display: block;
+  height: 100%;
+  width: calc(var(--p) * 100%);
+  background: #9fffd0;
+}
+.hud-hack small { font-size: 0.6em; letter-spacing: 0.12em; }
+
+/* Rangefinder readout. */
+.hud-rf {
+  position: absolute;
+  left: 50%;
+  top: 62%;
+  transform: translateX(-50%);
+  display: none;
+  padding: 0.35em 0.8em;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 0.3em;
+  font: 700 clamp(13px, 2vh, 28px) ui-monospace, Menlo, monospace;
+  color: #b6ff9a;
+  white-space: nowrap;
+  text-align: center;
+}
+.hud-rf .tgt { color: #ff5a4d; }
+.hud-rf .grd { color: #ffd166; }
+
+/* Mil-dot holdover marks in the long-range scope: one tick per mil. */
+.hud-mils { position: absolute; inset: 0; display: none; --mil: 10px; }
+.hud-mils .h,
+.hud-mils .v { position: absolute; display: block; }
+.hud-mils .h {
+  left: calc(50% - 10 * var(--mil));
+  width: calc(20 * var(--mil) + 2px);
+  top: calc(50% - 6px);
+  height: 12px;
+  background: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px var(--mil));
+}
+.hud-mils .v {
+  top: 50%;
+  height: calc(12 * var(--mil) + 2px);
+  left: calc(50% - 6px);
+  width: 12px;
+  background: repeating-linear-gradient(180deg, #000 0 2px, transparent 2px var(--mil));
+}

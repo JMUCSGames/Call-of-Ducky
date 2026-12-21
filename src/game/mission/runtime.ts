@@ -102,6 +102,7 @@ export class MissionRun {
     }
     const cp = this.objectives[this.startAt]?.checkpoint;
     if (this.startAt > 0 && cp) ctx.sim.moveToMarkers(cp);
+    else if (this.startAt === 0) ctx.sim.moveToRoleStarts();
     this.index = this.startAt - 1;
     this.advance(ctx);
   }

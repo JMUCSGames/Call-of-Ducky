@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { THEMES, type ThemeDef } from '../content/themes';
 import { MOVE } from './player/motor';
 import { DUMMY } from './targets';
 import { ENEMY_ID_BASE } from './events';
@@ -17,6 +18,8 @@ import type { Sim, SimPlayer } from './sim';
 /** Layer 0 = world. Player i's body is on layer 1 + i. Map markers on layer 5. */
 const bodyLayer = (slot: number) => 1 + slot;
 const MAP_LAYER = 5;
+/** Player i's drone is on layer 8 + i, so the pilot's own camera doesn't sit inside it. */
+const droneLayer = (slot: number) => 8 + slot;
 const DEG = Math.PI / 180;
 
 interface PlayerView {
@@ -40,12 +43,13 @@ interface PlayerView {
 export class GameView {
   private readonly views = new Map<number, PlayerView>();
   private readonly mapCamera: THREE.OrthographicCamera;
-  private readonly effects: Effects;
+  private effects: Effects;
   private readonly dummyMeshes: THREE.Group[] = [];
   private readonly dummyFlash: number[] = [];
   private readonly bars: TargetBars;
-  private readonly enemyModels: EnemyModels;
-  private readonly hostageModels: HostageModels;
+  private enemyModels: EnemyModels;
+  private hostageModels: HostageModels;
+  private theme: ThemeDef = THEMES.classic;
   /** Tactical-map diamonds for pings (pooled). */
   private readonly pingMarkers: THREE.Mesh[] = [];
   private readonly pingGeo = new THREE.OctahedronGeometry(1.1);
@@ -54,7 +58,12 @@ export class GameView {
   private readonly pingColors: string[] = [];
   private readonly grenadeMeshes: THREE.Mesh[] = [];
   private readonly grenadeGeo = new THREE.SphereGeometry(0.07, 8, 6);
-  private readonly grenadeMat = new THREE.MeshStandardMaterial({ color: 0x3d4a2f, roughness: 0.7 });
+  private readonly grenadeMat = new THREE.MeshStandardMaterial({ color: THEMES.classic.grenade, roughness: 0.7 });
+  private readonly mineMeshes: THREE.Mesh[] = [];
+  private readonly mineGeo = new THREE.CylinderGeometry(0.28, 0.32, 0.12, 12);
+  private readonly mineMat = new THREE.MeshStandardMaterial({ color: 0x3a3a2c, emissive: 0xff2a1a, emissiveIntensity: 0.8, roughness: 0.6 });
+  private readonly droneMeshes = new Map<number, THREE.Group>();
+  private blink = 0;
   private layout: SplitLayout = computeLayout(1);
   private quality: QualityPreset = qualityFor(1);
   orientation: SplitOrientation = 'horizontal';
@@ -77,6 +86,19 @@ export class GameView {
     this.hostageModels = new HostageModels(scene, MAP_LAYER);
   }
 
+  /** Cosmetic theme for characters, guns and effects. Call between missions (players re-added after). */
+  setTheme(theme: ThemeDef): void {
+    if (theme === this.theme) return;
+    this.theme = theme;
+    this.effects.dispose();
+    this.enemyModels.dispose();
+    this.hostageModels.dispose();
+    this.effects = new Effects(this.scene, theme);
+    this.enemyModels = new EnemyModels(this.scene, MAP_LAYER, theme);
+    this.hostageModels = new HostageModels(this.scene, MAP_LAYER, theme);
+    this.grenadeMat.color.set(theme.grenade);
+  }
+
   /** Switch to another level's visuals (the caller builds and disposes them). */
   setLevel(level: LevelVisuals): void {
     this.level = level;
@@ -86,10 +108,10 @@ export class GameView {
     this.applyQuality(q);
   }
 
-  /** Hide a breached door. */
-  openDoor(id: string): void {
+  /** Show or hide a door (breached, drained, or a gate opening and shutting). */
+  setDoor(id: string, open: boolean): void {
     const d = this.level.doors.get(id);
-    if (d) d.visible = false;
+    if (d) d.visible = !open;
   }
 
   private fitMap(): void {
@@ -110,6 +132,8 @@ export class GameView {
     this.dummyMeshes.length = 0;
     this.dummyFlash.length = 0;
     for (const m of this.pingMarkers) m.visible = false;
+    for (const d of this.level.doors.values()) d.visible = true;
+    for (const g of this.droneMeshes.values()) g.visible = false;
   }
 
   /**
@@ -139,20 +163,36 @@ export class GameView {
   addPlayer(slot: number, color: string): void {
     this.removePlayer(slot);
     this.pingColors[slot] = color;
-    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
+    const t = this.theme;
+    const toy = t.figure === 'toy';
+    // Toy soldiers are one color of shiny plastic, gun and all, on a little stand.
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: toy ? 0.35 : 0.6 });
     const len = MOVE.standHeight - 2 * MOVE.radius;
     const bodyMesh = new THREE.Mesh(new THREE.CapsuleGeometry(MOVE.radius, len, 4, 12), mat);
     bodyMesh.castShadow = true;
-    const dark = new THREE.MeshStandardMaterial({ color: 0x1b1f24 });
+    const dark = toy ? mat : new THREE.MeshStandardMaterial({ color: 0x1b1f24 });
     const visor = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.15, 0.25), dark);
     visor.position.set(0, len / 2 + 0.1, -0.25);
     // Third-person gun stub so teammates can see where you're pointing.
     const gun = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.6), dark);
     gun.position.set(0.22, 0.2, -0.38);
-    bodyMesh.add(visor, gun);
+    const parts: THREE.Object3D[] = [visor, gun];
+    if (toy) {
+      const helmet = new THREE.Mesh(new THREE.SphereGeometry(MOVE.radius * 1.15, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat);
+      helmet.position.y = len / 2 + 0.12;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.05, 0.75), mat);
+      base.position.y = -(len / 2 + MOVE.radius) + 0.025;
+      parts.push(helmet, base);
+    } else if (t.gun.extra === 'hopper') {
+      const hopper = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat);
+      hopper.position.set(0.22, 0.32, -0.3);
+      parts.push(hopper);
+    }
+    for (const o of parts) o.castShadow = true;
+    bodyMesh.add(...parts);
     const body = new THREE.Group();
     body.add(bodyMesh);
-    for (const o of [body, bodyMesh, visor, gun]) o.layers.set(bodyLayer(slot));
+    for (const o of [body, bodyMesh, ...parts]) o.layers.set(bodyLayer(slot));
 
     // Big arrow for the tactical map, invisible to player cameras.
     const marker = new THREE.Mesh(new THREE.ConeGeometry(1.2, 2.6, 3).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color }));
@@ -167,7 +207,8 @@ export class GameView {
     camera.layers.disable(MAP_LAYER);
     // Only your own target health bars.
     for (const l of ALL_BAR_LAYERS) if (l !== barLayer(slot)) camera.layers.disable(l);
-    this.views.set(slot, { slot, camera, body, bodyMesh, viewmodel: new Viewmodel(), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1 });
+    camera.layers.disable(droneLayer(slot));
+    this.views.set(slot, { slot, camera, body, bodyMesh, viewmodel: new Viewmodel({ theme: this.theme, player: new THREE.Color(color).getHex() }), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1 });
     this.relayout();
   }
 
@@ -207,12 +248,15 @@ export class GameView {
       sun.shadow.map?.dispose();
       sun.shadow.map = null;
     }
+    // Long sight lines (Long Shot) push the draw distance out whatever the split.
+    const far = Math.max(q.drawDistance, this.level.drawDistance ?? 0);
+    const fogStart = far > q.drawDistance ? far * 0.6 : q.fogStart;
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.near = q.fogStart;
-      this.scene.fog.far = q.drawDistance;
+      this.scene.fog.near = fogStart;
+      this.scene.fog.far = far;
     }
     for (const v of this.views.values()) {
-      v.camera.far = q.drawDistance;
+      v.camera.far = far;
       v.camera.updateProjectionMatrix();
     }
   }
@@ -282,6 +326,8 @@ export class GameView {
     this.hostageModels.sync(sim.hostages, alpha);
     this.syncPings(sim);
     this.syncGrenades(sim, alpha);
+    this.syncMines(sim, dt);
+    this.syncDrones(sim, alpha, dt);
     this.effects.update(dt);
     const barPos = new THREE.Vector3();
     this.bars.update(
@@ -366,13 +412,22 @@ export class GameView {
     const pitch = b.pitch + w.recoilPitch;
     const downed = p.health.state === 'downed';
     const dead = p.health.state === 'dead';
-    v.camera.position.set(x, y + eye, z);
-    // A slight roll while downed sells "on the ground".
-    v.camera.rotation.set(pitch, yaw, downed ? 0.18 : 0, 'YXZ');
+    const d = p.drone;
+    if (d) {
+      // Flying the drone: its camera, and the pilot can see their own body at the relay.
+      v.camera.position.set(d.prev.x + (d.pos.x - d.prev.x) * alpha, d.prev.y + (d.pos.y - d.prev.y) * alpha, d.prev.z + (d.pos.z - d.prev.z) * alpha);
+      v.camera.rotation.set(d.pitch, d.yaw, 0, 'YXZ');
+      v.camera.layers.enable(bodyLayer(v.slot));
+    } else {
+      v.camera.position.set(x, y + eye, z);
+      // A slight roll while downed sells "on the ground".
+      v.camera.rotation.set(pitch, yaw, downed ? 0.18 : 0, 'YXZ');
+      v.camera.layers.disable(bodyLayer(v.slot));
+    }
 
     // FOV: layout-aware base, narrowed by ADS zoom.
     const base = verticalFov(v.camera.aspect, this.fov);
-    const zoom = 1 + (w.def.adsZoom - 1) * w.ads;
+    const zoom = d ? 1 : 1 + (w.def.adsZoom - 1) * w.ads;
     v.vfov = (2 * Math.atan(Math.tan((base * DEG) / 2) / zoom)) / DEG;
     v.camera.fov = v.vfov;
 
@@ -403,7 +458,7 @@ export class GameView {
         grounded: b.grounded,
         lookYaw: angleDelta(yaw, v.lastYaw),
         lookPitch: pitch - v.lastPitch,
-        hidden: dead || (w.def.scope && w.ads > 0.85),
+        hidden: dead || !!d || !!p.hack || (w.def.scope && w.ads > 0.85),
       },
       dt,
     );
@@ -494,6 +549,59 @@ export class GameView {
       const torso = g.children[0]!.children[0] as THREE.Mesh;
       (torso.material as THREE.MeshStandardMaterial).emissive.setScalar(flash > 0 ? 0.9 : 0);
     });
+  }
+
+  /** Live mines: everyone sees the ones the drone has marked, blinking. */
+  private syncMines(sim: Sim, dt: number): void {
+    this.blink += dt;
+    const list = sim.mines.filter((m) => m.live && m.revealed);
+    while (this.mineMeshes.length < list.length) {
+      const m = new THREE.Mesh(this.mineGeo, this.mineMat);
+      this.scene.add(m);
+      this.mineMeshes.push(m);
+    }
+    this.mineMeshes.forEach((m, i) => {
+      const mine = list[i];
+      m.visible = !!mine;
+      if (mine) m.position.set(mine.pos.x, mine.pos.y + 0.06, mine.pos.z);
+    });
+    this.mineMat.emissiveIntensity = Math.sin(this.blink * 9) > 0 ? 1.2 : 0.15;
+  }
+
+  /** A little quadcopter where each pilot's drone is. */
+  private syncDrones(sim: Sim, alpha: number, dt: number): void {
+    for (const p of sim.players.values()) {
+      const d = p.drone;
+      let g = this.droneMeshes.get(p.slot);
+      if (!d) {
+        if (g) g.visible = false;
+        continue;
+      }
+      if (!g) {
+        g = new THREE.Group();
+        const dark = new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.5 });
+        const light = new THREE.MeshStandardMaterial({ color: 0xff3b2f, emissive: 0xff3b2f, emissiveIntensity: 1 });
+        g.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.15, 0.5), dark));
+        for (const [x, z] of [[-0.45, -0.45], [0.45, -0.45], [-0.45, 0.45], [0.45, 0.45]] as const) {
+          const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.08), dark);
+          arm.position.set(x, 0.05, z);
+          const rotor = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.02, 12), new THREE.MeshBasicMaterial({ color: 0x888888, transparent: true, opacity: 0.45 }));
+          rotor.position.set(x, 0.1, z);
+          g.add(arm, rotor);
+        }
+        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 4), light);
+        lamp.position.set(0, -0.08, -0.25);
+        g.add(lamp);
+        g.scale.setScalar(1.6);
+        g.traverse((o) => o.layers.set(droneLayer(p.slot)));
+        this.scene.add(g);
+        this.droneMeshes.set(p.slot, g);
+      }
+      g.visible = true;
+      g.position.set(d.prev.x + (d.pos.x - d.prev.x) * alpha, d.prev.y + (d.pos.y - d.prev.y) * alpha + Math.sin(this.blink * 3) * 0.08, d.prev.z + (d.pos.z - d.prev.z) * alpha);
+      g.rotation.y = d.yaw;
+      void dt;
+    }
   }
 
   private syncGrenades(sim: Sim, alpha: number): void {

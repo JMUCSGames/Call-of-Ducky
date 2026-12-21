@@ -29,6 +29,8 @@ export interface MissionCtx {
   inVolume(p: SimPlayer, volume: string): boolean;
   /** Did this player press the action this tick? (Act bits.) */
   pressed(p: SimPlayer, act: number): boolean;
+  /** Is this player holding the action down? */
+  held(p: SimPlayer, act: number): boolean;
   /** Point of a named marker. */
   marker(name: string): Vec3;
 }
@@ -52,13 +54,15 @@ export interface ObjectiveMarker {
   roles?: RoleId[];
 }
 
+export type Prompt = string | { text: string; progress: number };
+
 export interface ObjectiveDef {
   id: string;
   /** HUD text: one string, or per role with `*` as the fallback and `solo` for a one-player run. */
   text: string | Record<string, string>;
   markers?: ObjectiveMarker[];
-  /** A "press X" hint for this player right now (e.g. at their breach point), or null. */
-  prompt?: (ctx: MissionCtx, p: SimPlayer) => string | null;
+  /** A "press X" hint for this player right now (e.g. at their breach point), or null. With progress for hold-to-use. */
+  prompt?: (ctx: MissionCtx, p: SimPlayer) => Prompt | null;
   start?: Action[];
   complete: Condition;
   onComplete?: Action[];
@@ -78,6 +82,8 @@ export interface MissionDef {
   /** Target completion time in seconds (shown on the results screen). */
   parTime: number;
   roles: { core: RoleDef[]; extra: RoleDef[] };
+  /** Solo runs hold every core role: carry this instead of the first role's loadout. */
+  soloLoadout?: Loadout;
   /** Built fresh per run (conditions hold state). */
   objectives(): ObjectiveDef[];
   /** Mission-wide fail conditions, checked every tick. */

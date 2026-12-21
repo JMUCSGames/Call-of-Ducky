@@ -8,7 +8,7 @@ export interface HudMarker {
   x: number;
   y: number;
   behind: boolean;
-  kind: 'enemy' | 'location' | 'teammate' | 'downed' | 'ammo' | 'objective';
+  kind: 'enemy' | 'location' | 'teammate' | 'downed' | 'ammo' | 'objective' | 'heat' | 'mine' | 'strike';
   color: string;
   label: string;
   /** Keep it on screen (pinned to the edge with an arrow) when it's off-screen. */
@@ -48,6 +48,22 @@ export interface HudPlayer {
   radio: string | null;
   /** Centered banner text (e.g. "Controller disconnected"), or null. */
   banner: string | null;
+  /** Flying the recon drone: thermal overlay and status line (HTML). */
+  drone: string | null;
+  /** Hacking minigame state, while uploading. */
+  hack: {
+    /** Glyph of the button asked for this beat. */
+    button: string;
+    /** 0..1 through the beat (1 = press now). */
+    beat: number;
+    hits: number;
+    needed: number;
+    /** Result flash, fading out. */
+    last: 'hit' | 'miss' | null;
+    stop: string;
+  } | null;
+  /** Rangefinder readout (HTML) while aiming it, or null. */
+  rangefinder: string | null;
   weapon: {
     name: string;
     mag: number;
@@ -64,6 +80,10 @@ export interface HudPlayer {
     inventory: { name: string; mode: string; mag: number; reserve: number; current: boolean }[];
     ads: number;
     scoped: boolean;
+    /** Long-range scope: pixels per milliradian for the holdover marks (0 = plain crosshair). */
+    milPx: number;
+    /** A tool, not a gun: no ammo count. */
+    tool: boolean;
   } | null;
 }
 
@@ -74,6 +94,10 @@ interface ViewEls {
   cross: HTMLDivElement;
   hit: HTMLDivElement;
   scope: HTMLDivElement;
+  mils: HTMLDivElement;
+  drone: HTMLDivElement;
+  hack: HTMLDivElement;
+  rf: HTMLDivElement;
   ammo: HTMLDivElement;
   weaponName: HTMLDivElement;
   count: HTMLDivElement;
@@ -174,6 +198,12 @@ export class Hud {
       e.radio.style.display = p.radio ? 'block' : 'none';
       this.updateLife(e, p, dt);
       this.updateMarkers(e, p.markers);
+      e.root.classList.toggle('flying', !!p.drone);
+      e.drone.style.display = p.drone ? 'block' : 'none';
+      if (p.drone && e.drone.innerHTML !== p.drone) e.drone.innerHTML = p.drone;
+      this.updateHack(e, p.hack);
+      e.rf.style.display = p.rangefinder ? 'block' : 'none';
+      if (p.rangefinder && e.rf.innerHTML !== p.rangefinder) e.rf.innerHTML = p.rangefinder;
       e.interact.style.display = p.interact ? 'block' : 'none';
       if (p.interact) {
         if (e.interactText.innerHTML !== p.interact.html) e.interactText.innerHTML = p.interact.html;
@@ -182,13 +212,20 @@ export class Hud {
 
       const w = p.life?.state === 'dead' ? null : p.weapon;
       e.ammo.style.display = w ? 'block' : 'none';
-      e.cross.style.display = w ? 'block' : 'none';
-      if (!w) continue;
+      e.cross.style.display = w || p.drone ? 'block' : 'none';
+      if (p.drone) {
+        e.cross.style.setProperty('--gap', '10px');
+        e.cross.style.opacity = '1';
+      }
+      if (!w) {
+        e.scope.style.display = 'none';
+        continue;
+      }
       setText(e.weaponName, w.name);
       const reserve = w.infinite ? '∞' : String(w.reserve);
-      setText(e.count, `${w.mag} / ${reserve}`);
+      setText(e.count, w.tool ? '' : `${w.mag} / ${reserve}`);
       const inv = w.inventory
-        .map((g) => `<div class="${g.current ? 'cur' : ''}"><span>${g.current ? '▸ ' : ''}${g.name}</span><span class="m">${g.mode}</span><span class="a">${g.mag}/${w.infinite ? '∞' : g.reserve}</span></div>`)
+        .map((g) => `<div class="${g.current ? 'cur' : ''}"><span>${g.current ? '▸ ' : ''}${g.name}</span><span class="m">${g.mode}</span><span class="a">${g.mode === 'TOOL' ? '' : `${g.mag}/${w.infinite ? '∞' : g.reserve}`}</span></div>`)
         .join('');
       if (e.inv.innerHTML !== inv) e.inv.innerHTML = inv;
       e.count.classList.toggle('low', w.mag <= Math.ceil(w.magSize * 0.25));
@@ -205,7 +242,25 @@ export class Hud {
       e.cross.style.setProperty('--gap', `${Math.min(120, 4 + w.spreadPx).toFixed(1)}px`);
       e.cross.style.opacity = String(Math.max(0, 1 - w.ads * 1.6));
       e.scope.style.display = w.scoped ? 'block' : 'none';
+      e.mils.style.display = w.scoped && w.milPx > 0 ? 'block' : 'none';
+      if (w.milPx > 0) e.mils.style.setProperty('--mil', `${w.milPx.toFixed(2)}px`);
     }
+  }
+
+  /** The upload minigame: the button for this beat, a ring closing in on the beat, progress. */
+  private updateHack(e: ViewEls, h: HudPlayer['hack']): void {
+    e.hack.style.display = h ? 'block' : 'none';
+    e.root.classList.toggle('hacking', !!h);
+    if (!h) return;
+    if (!e.hack.firstElementChild) e.hack.innerHTML = '<div class="beat"><i class="ring"></i><b class="btn"></b></div><div class="bar"></div><small></small>';
+    const btn = e.hack.querySelector('.btn') as HTMLElement;
+    setText(btn, h.button);
+    // Ring shrinks from 2.6× to the button's size as the beat arrives.
+    (e.hack.querySelector('.ring') as HTMLElement).style.transform = `scale(${(1 + 1.6 * (1 - Math.min(1, h.beat))).toFixed(3)})`;
+    e.hack.querySelector('.bar')!.setAttribute('style', `--p:${(h.hits / h.needed).toFixed(3)}`);
+    setText(e.hack.querySelector('small') as HTMLElement, `UPLOAD ${h.hits}/${h.needed} · ${h.stop} to stop`);
+    e.hack.classList.toggle('hit', h.last === 'hit');
+    e.hack.classList.toggle('miss', h.last === 'miss');
   }
 
   private updateLife(e: ViewEls, p: HudPlayer, dt: number): void {
@@ -281,7 +336,7 @@ export class Hud {
         y = 0.5 + dy * k;
         arrow = (Math.atan2(dy, dx) * 180) / Math.PI;
       }
-      el.style.display = 'block';
+      el.style.display = 'flex';
       const cls = `hud-marker ${m.kind}${off ? ' off' : ''}`;
       if (el.className !== cls) el.className = cls;
       el.style.left = `${(x * 100).toFixed(2)}%`;
@@ -299,6 +354,12 @@ export class Hud {
   private create(): ViewEls {
     const root = div('hud-view');
     const scope = div('hud-scope');
+    const mils = div('hud-mils');
+    mils.innerHTML = '<i class="h"></i><i class="v"></i>';
+    scope.append(mils);
+    const drone = div('hud-drone');
+    const hack = div('hud-hack');
+    const rf = div('hud-rf');
     const tag = div('hud-tag');
     const cross = div('hud-cross');
     cross.innerHTML = '<i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><i class="c"></i>';
@@ -326,10 +387,10 @@ export class Hud {
     const objective = div('hud-objective');
     const radio = div('hud-radio');
     tag.append(document.createElement('span'), health, mission, objective);
-    root.append(vignette, scope, markers, dmg, tag, radio, cross, hit, prompt, interact, status, banner, ammo);
+    root.append(vignette, scope, drone, markers, dmg, tag, radio, cross, hit, prompt, interact, status, banner, ammo, hack, rf);
     this.root.append(root);
     return {
-      root, tag, banner, cross, hit, scope, ammo, weaponName, count, frags, inv, reloadBar, prompt, hitLeft: 0,
+      root, tag, banner, cross, hit, scope, mils, drone, hack, rf, ammo, weaponName, count, frags, inv, reloadBar, prompt, hitLeft: 0,
       vignette, health, dmg, markers, interact, interactText, status, mission, objective, radio, hurts: [], hurtFlash: 0,
     };
   }

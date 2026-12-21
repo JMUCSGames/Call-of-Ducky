@@ -36,6 +36,14 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 - **Lobby:** **LB / RB** (Q / E) picks the mode, **LT / RT** (Z / X) the difficulty: Recruit, Veteran or Hardmode
   (accurate enemies, short bleed-out, friendly fire on). Each player picks their own **role** with **D-pad ▲ ▼** (↑ ↓);
   picking a role someone else has swaps you. Solo, you hold every core role.
+- **Themes:** **Y** (R on keyboard) in the lobby cycles the look and sound of the game. Gameplay is identical in all of them:
+  - **Classic:** the military look.
+  - **Toy Soldiers:** everyone is a one-color plastic army man on a little stand; cap-gun sounds.
+  - **Paint:** paintball. Shots fly as paint balls in the shooter's color and splat the map; paint-bomb grenades.
+  - **Pottymouth:** tiled restroom with toilets and vanities; guns shoot poop, leave brown stains and sound like farts;
+    stink bombs.
+  The non-classic themes also tone down grim mission lines (no "executed hostages") and rename weapons. The pick is
+  saved in the browser; `?theme=classic|toy|paint|potty` preselects one.
 - **Missions:**
   - **Proving Ground** (tutorial): shooting, then shielded targets that only take damage once someone pings them,
     a revive drill (2P+), a two-person door breach (both press **X** within about half a second), then a live-fire yard.
@@ -43,6 +51,21 @@ graph, sim tick, draw calls, internal resolution and live render settings.
     and breach together. On Veteran and Hardmode an early breach gets the hostages executed; Recruit lets you reset.
     Free the hostages (**X** next to them), then lead them to the truck at the gate. They follow the nearest player,
     and anyone's bullets can hit them.
+  - **Eye in the Sky:** the Operator sets up a relay (hold **X**), then flies a recon drone from it (**X** at the relay
+    to take off and land; left stick flies, right stick looks). Thermal view shows enemies and buried mines; **RT** marks
+    the mine or enemy under the crosshair for everyone, **RB** calls one of 3 air strikes (it lands after 1.6 s). Ground
+    crosses the mined canyon on the marks (shoot a marked mine from a distance to clear it), clears the village and
+    guards the second relay through the 45 s uplink. 4P adds a relay guard and a second ground player.
+  - **Twin Locks:** a flooded pumping station in two wings. Every valve and switch opens the *other* wing's way: valves
+    drain the other corridor, the pressure lock needs both wings (plus the control room at 3P+) to press together, and
+    each wing's switch holds the other wing's gate open for a few seconds. Solo works it all from the West wing.
+  - **Long Shot:** Sniper and Spotter on a tower about 150 m from a compound. Only the Spotter's rangefinder (aim with
+    **LT**) tells the targets from their guards and reads the range, crosswind and holdover in mils. The Farsight's
+    rounds drop and drift, so hold over on the mil marks. Shoot a guard and the targets run for the north gate (fail if
+    one gets out). Then the rifles swap and the Sniper runs for the boat. 3P+ adds Security against flankers.
+  - **Uplink:** four terminals. The Hacker can't shoot while uploading (**X** at the console, then press the button
+    shown, **A B X Y**, as the ring closes; a wrong or mistimed press takes one back; **LT** stops) while the others hold
+    off the waves. Hackers swap at each terminal; at 3P+ the last two terminals are hacked at the same time.
   - Your objective is in your player tag, with yellow markers in the world. Failing after a checkpoint lets you retry
     from it (**A**) or restart (**Y**). Each difficulty cleared earns a star (saved in the browser).
   - Players who bleed out come back when the team completes the next objective.
@@ -66,7 +89,8 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 - `?debug`: performance overlay and live settings (split orientation, FOV, TV safe area).
 - `?debug=pads`: controller test page: detected profile, raw vs. mapped input, dead zones, rumble test (press Y).
 - `?bots=N`: adds N wandering placeholder players, to test 3–4 player split-screen with fewer controllers.
-- `?mode=proving-ground|two-doors|arena|range` and `?difficulty=recruit|veteran|hardmode` preselect the lobby.
+- `?theme=classic|toy|paint|potty` picks the theme.
+- `?mode=proving-ground|two-doors|eye-in-the-sky|twin-locks|long-shot|uplink|arena|range` and `?difficulty=recruit|veteran|hardmode` preselect the lobby.
 - `?debug` also has a **Missions** folder: complete the current objective, make players invulnerable, or kill all enemies.
 
 ### Building levels in Blender
@@ -75,3 +99,8 @@ Missions are currently laid out in code (`src/content/missions/`), but `src/worl
 exported from Blender (with "Custom Properties" on). Name objects `spawn_1`..`spawn_4`, `trigger:<name>` (cube empties),
 `marker:<name>`, `door:<id>`, `enemy_spawn*` and `ammo*`; give detail meshes a `nocollide` custom property. The table at
 the top of that file has the full list.
+
+
+## Acknowledgements
+
+Thanks to [aPebble](https://pixabay.com/users/apebble-45160680/?tab=sound-effects&order=latest&pagi=1) for sound effects

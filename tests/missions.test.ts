@@ -69,8 +69,12 @@ describe('levels', () => {
         expect(near, JSON.stringify(p)).toBeTruthy();
         expect(nav.path(start, near!), JSON.stringify(p)).toBeTruthy();
       }
-      // Spawns aren't already inside a goal.
-      for (const s of level.playerSpawns) for (const [name, v] of Object.entries(level.volumes)) if (name !== 'exfil' || def.id !== 'two-doors') expect(inBox(v, { ...s, y: s.y + 0.9 })).toBe(false);
+      // Spawns aren't already inside a goal (a device you have to work, like the relay, is fine).
+      const startsIn: Record<string, string[]> = { 'two-doors': ['exfil'], 'eye-in-the-sky': ['relay_a'] };
+      const starts = [...level.playerSpawns, ...Object.entries(level.markers).filter(([k]) => k.startsWith('start_')).map(([, m]) => m.pos)];
+      for (const s of starts) {
+        for (const [name, v] of Object.entries(level.volumes)) if (!startsIn[def.id]?.includes(name)) expect(inBox(v, { ...s, y: s.y + 0.9 }), `${name} ${JSON.stringify(s)}`).toBe(false);
+      }
       nav.dispose();
     });
   }

@@ -1,25 +1,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { THEMES, type ThemeDef, type ThemePalette } from '../content/themes';
+import { TEXTURE_METERS, makeTexture, worldUVs } from '../render/textures';
 import type { LevelBox, LevelData, LevelMarker, LevelVolume } from './level';
 
 export type V3 = [number, number, number];
 
-/** Flat colors for greybox geometry (PLAN.md §8: low-poly, few materials). */
-export const PALETTE = {
-  floor: 0x7d8a6a,
-  wall: 0xb9b4a8,
-  concrete: 0x8c96a3,
-  crate: 0xa2814f,
-  ramp: 0x9aa2a8,
-  accent: 0x5d6b7a,
-  ammo: 0x4d6a3c,
-  door: 0x7a5534,
-  sand: 0xc2ae84,
-  dark: 0x545b63,
-  roof: 0x6f7883,
-  red: 0xa8453a,
-} as const;
-export type ColorKey = keyof typeof PALETTE;
+/** Flat colors for greybox geometry (PLAN.md §8: low-poly, few materials). Themes swap these. */
+export const PALETTE: ThemePalette = THEMES.classic.palette;
+export type ColorKey = keyof ThemePalette;
 
 export interface BlockSpec {
   /** Center position. */
@@ -43,13 +32,15 @@ export interface LevelSpec {
   markers: Record<string, { p: V3; yaw?: number }>;
   /** Named trigger boxes: center, full size, yaw in degrees. */
   volumes: Record<string, { p: V3; s: V3; yaw?: number }>;
-  /** Doors block movement and sight until a script opens them. Left out of the navmesh. */
-  doors?: Record<string, { p: V3; s: V3; yaw?: number }>;
+  /** Doors block movement and sight until a script opens them. Left out of the navmesh. `c`: color (default door). */
+  doors?: Record<string, { p: V3; s: V3; yaw?: number; c?: ColorKey }>;
   enemySpawns?: V3[];
   ammoCrates?: V3[];
   /** Playable area for the tactical map: minX, minZ, maxX, maxZ. */
   bounds: [number, number, number, number];
   sky?: number;
+  /** Long sight lines: draw at least this far, meters (overrides the split-screen preset). */
+  drawDistance?: number;
 }
 
 const DEG = Math.PI / 180;
@@ -123,28 +114,59 @@ export interface LevelVisuals {
   sun: THREE.DirectionalLight;
   /** Door meshes by id, hidden when a door opens. */
   doors: Map<string, THREE.Mesh>;
+  /** Minimum draw distance for this level, if it has long sight lines. */
+  drawDistance?: number;
 }
 
-/** The level's look: one merged mesh per color, doors as separate meshes, sky, fog and lights. */
-export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec): LevelVisuals {
+/**
+ * The level's look in a theme: one merged mesh per material, doors as separate
+ * meshes, sky, fog and lights. Collision never changes with the theme, so props
+ * like toilets are drawn inside their crate's box.
+ */
+export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: ThemeDef = THEMES.classic): LevelVisuals {
   const root = new THREE.Group();
   root.name = spec.name;
-  const byColor = new Map<ColorKey, THREE.BufferGeometry[]>();
+  const pal = theme.palette;
+  const byMat = new Map<string, THREE.BufferGeometry[]>();
+  const add = (key: string, g: THREE.BufferGeometry) => {
+    const list = byMat.get(key) ?? [];
+    list.push(g);
+    byMat.set(key, list);
+  };
   const m = new THREE.Matrix4();
   const one = new THREE.Vector3(1, 1, 1);
   for (const blk of allBlocks(spec)) {
     const { pos, q } = transform(blk.p, blk.r);
-    const g = new THREE.BoxGeometry(...blk.s).applyMatrix4(m.compose(pos, q, one));
-    const list = byColor.get(blk.c) ?? [];
-    list.push(g);
-    byColor.set(blk.c, list);
+    m.compose(pos, q, one);
+    if (theme.bathroomProps && blk.c === 'crate') {
+      for (const [key, g] of bathroomProp(blk.s)) add(key, g.applyMatrix4(m));
+      continue;
+    }
+    add(blk.c, new THREE.BoxGeometry(...blk.s).applyMatrix4(m));
+    if (theme.bathroomProps && blk.c === 'ammo') {
+      // A stack of toilet paper on the resupply crate.
+      for (const [dx, dz, y] of [[-0.3, 0, 0], [0.3, 0, 0], [0, 0, 0.24]] as const) {
+        const roll = new THREE.CylinderGeometry(0.12, 0.12, 0.22, 12).translate(dx, blk.s[1] / 2 + 0.11 + y, dz);
+        add('porcelain', roll.applyMatrix4(m));
+      }
+    }
   }
-  // One merged mesh per color = a handful of draw calls per viewport.
-  for (const [color, geoms] of byColor) {
+  const extraColors: Record<string, number> = { porcelain: 0xf6f6f2, seat: 0xe9e6dd, basin: 0xf6f6f2 };
+  const textures: THREE.Texture[] = [];
+  // One merged mesh per material = a handful of draw calls per viewport.
+  for (const [key, geoms] of byMat) {
     const merged = mergeGeometries(geoms);
     geoms.forEach((g) => g.dispose());
-    const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: PALETTE[color], roughness: 0.95 }));
-    mesh.castShadow = color !== 'floor';
+    const color = key in pal ? pal[key as ColorKey] : extraColors[key]!;
+    const tex = theme.textures[key as ColorKey];
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: key in extraColors ? 0.25 : theme.roughness });
+    if (tex) {
+      worldUVs(merged, TEXTURE_METERS[tex]);
+      mat.map = makeTexture(tex);
+      textures.push(mat.map);
+    }
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = key !== 'floor';
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
     root.add(mesh);
@@ -157,9 +179,18 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec): LevelVis
     root.add(band);
   }
   const doors = new Map<string, THREE.Mesh>();
-  const doorMat = new THREE.MeshStandardMaterial({ color: PALETTE.door, roughness: 0.8 });
+  const doorMats = new Map<ColorKey, THREE.Material>();
+  const doorMat = (c: ColorKey) => {
+    let m = doorMats.get(c);
+    if (!m) {
+      const water = c === 'water';
+      m = new THREE.MeshStandardMaterial({ color: pal[c], roughness: water ? 0.15 : 0.8, transparent: water, opacity: water ? 0.65 : 1, depthWrite: !water });
+      doorMats.set(c, m);
+    }
+    return m;
+  };
   for (const [id, d] of Object.entries(spec.doors ?? {})) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(...d.s), doorMat);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(...d.s), doorMat(d.c ?? 'door'));
     mesh.position.set(...d.p);
     mesh.rotation.y = (d.yaw ?? 0) * DEG;
     mesh.castShadow = mesh.receiveShadow = true;
@@ -168,13 +199,47 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec): LevelVis
   }
 
   const [minX, minZ, maxX, maxZ] = spec.bounds;
-  const grid = new THREE.GridHelper(Math.max(maxX - minX, maxZ - minZ), Math.max(maxX - minX, maxZ - minZ), 0x5f6a52, 0x6e7a60);
-  grid.position.set((minX + maxX) / 2, 0.01, (minZ + maxZ) / 2);
-  root.add(grid);
+  if (theme.grid) {
+    const n = Math.max(maxX - minX, maxZ - minZ);
+    const grid = new THREE.GridHelper(n, n, theme.grid[0], theme.grid[1]);
+    grid.position.set((minX + maxX) / 2, 0.01, (minZ + maxZ) / 2);
+    root.add(grid);
+  }
 
-  const sun = addSkyAndSun(scene, root, spec.bounds, spec.sky);
+  const sun = addSkyAndSun(scene, root, spec.bounds, theme.sky ?? spec.sky);
+  root.userData.textures = textures;
   scene.add(root);
-  return { root, sun, doors, bounds: new THREE.Box3(new THREE.Vector3(minX, 0, minZ), new THREE.Vector3(maxX, 4, maxZ)) };
+  return { root, sun, doors, drawDistance: spec.drawDistance, bounds: new THREE.Box3(new THREE.Vector3(minX, 0, minZ), new THREE.Vector3(maxX, 4, maxZ)) };
+}
+
+/**
+ * A restroom prop that fits a crate's box (centered on the origin): a toilet
+ * when the box is roughly cube-shaped, a vanity with a sink otherwise.
+ */
+function bathroomProp(s: V3): [string, THREE.BufferGeometry][] {
+  const [w, h, d] = s;
+  const out: [string, THREE.BufferGeometry][] = [];
+  const box = (key: string, sw: number, sh: number, sd: number, x: number, y: number, z: number) =>
+    out.push([key, new THREE.BoxGeometry(sw, sh, sd).translate(x, y, z)]);
+  const bottom = -h / 2;
+  if (Math.max(w, d) / Math.min(w, d) < 1.4) {
+    const r = Math.min(w, d) * 0.36;
+    // Pedestal, bowl, seat, then the tank against the back.
+    box('porcelain', w * 0.4, h * 0.42, d * 0.45, 0, bottom + h * 0.21, d * 0.08);
+    const bowl = new THREE.CylinderGeometry(r, r * 0.75, h * 0.2, 16).scale(1, 1, 1.2).translate(0, bottom + h * 0.52, d * 0.12);
+    out.push(['porcelain', bowl]);
+    const seat = new THREE.CylinderGeometry(r * 1.04, r * 1.04, h * 0.04, 16).scale(1, 1, 1.2).translate(0, bottom + h * 0.64, d * 0.12);
+    out.push(['seat', seat]);
+    box('porcelain', w * 0.8, h * 0.42, d * 0.28, 0, h / 2 - h * 0.25, -d / 2 + d * 0.14);
+    box('seat', w * 0.86, h * 0.06, d * 0.32, 0, h / 2 - h * 0.03, -d / 2 + d * 0.16);
+  } else {
+    // Cabinet, countertop, basin.
+    box('crate', w * 0.96, h * 0.9, d * 0.96, 0, bottom + h * 0.45, 0);
+    box('porcelain', w, h * 0.1, d, 0, h / 2 - h * 0.05, 0);
+    const basin = new THREE.CylinderGeometry(Math.min(w, d) * 0.3, Math.min(w, d) * 0.22, h * 0.06, 16).translate(0, h / 2 + h * 0.01, 0);
+    out.push(['basin', basin]);
+  }
+  return out;
 }
 
 /** Background, fog, hemisphere light and a shadow-casting sun sized to the level. */
@@ -211,6 +276,7 @@ export function disposeLevelVisuals(scene: THREE.Scene, v: LevelVisuals): void {
       (o.material as THREE.Material).dispose();
     }
   });
+  for (const t of (v.root.userData.textures as THREE.Texture[] | undefined) ?? []) t.dispose();
   v.sun.shadow.map?.dispose();
 }
 

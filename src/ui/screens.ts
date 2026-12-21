@@ -26,6 +26,8 @@ export interface LobbyMode {
   /** Earned stars, e.g. "★★☆", or empty. */
   stars: string;
   difficulty: { name: string; prev: string; next: string; ff: boolean } | null;
+  /** Cosmetic theme and the button that cycles it. */
+  theme: { name: string; blurb: string; key: string };
 }
 
 export interface LobbyRole {
@@ -71,7 +73,7 @@ export class LobbyScreen extends Screen {
         mode.difficulty
           ? `<span class="diff"><b>${esc(mode.difficulty.prev)}</b>${esc(mode.difficulty.name)}${mode.difficulty.ff ? ' · <span class="ff">FRIENDLY FIRE ON</span>' : ''}<b>${esc(mode.difficulty.next)}</b></span>`
           : ''
-      }<small>${esc(mode.detail)}</small></div>
+      }<small>${esc(mode.detail)}</small><div class="theme"><b>${esc(mode.theme.key)}</b> Theme: <span>${esc(mode.theme.name)}</span> <small>${esc(mode.theme.blurb)}</small></div></div>
       <div class="footer">${canStart ? `Press <b>${esc(startHint)}</b> to start` : 'Waiting for players…'}</div>
       ${soundOn ? '' : '<div class="sub">Sound is off until you click or press a key.</div>'}
       <div class="sub">Controller not showing up? Press any button on it. Open <code>?debug=pads</code> to inspect controllers.</div>`;
@@ -109,7 +111,7 @@ export class ResultsScreen extends Screen {
     super('results');
   }
 
-  render(o: { title: string; won: boolean; summary: string; reason?: string; stars?: string; rows: ResultRow[]; hints: string }): void {
+  render(o: { title: string; won: boolean; summary: string; reason?: string; stars?: string; rows: ResultRow[]; hints: string; killsLabel?: string }): void {
     const { won, rows } = o;
     const body = rows
       .map(
@@ -122,7 +124,7 @@ export class ResultsScreen extends Screen {
       ${o.stars ? `<div class="stars">${o.stars}</div>` : ''}
       ${o.reason ? `<p class="reason">${esc(o.reason)}</p>` : ''}
       <p>${esc(o.summary)}</p>
-      <table><tr><th></th><th>Kills</th><th>Revives</th><th>Downed</th><th>Bled out</th><th>Accuracy</th></tr>${body}</table>
+      <table><tr><th></th><th>${esc(o.killsLabel ?? 'Kills')}</th><th>Revives</th><th>Downed</th><th>Bled out</th><th>Accuracy</th></tr>${body}</table>
       <p>${o.hints}</p>`;
   }
 }
