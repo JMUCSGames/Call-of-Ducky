@@ -91,6 +91,7 @@ export class PadState {
     for (let a = 0; a < 4; a++) this.axes[a] = gp.axes[axisMap[a]!] ?? 0;
   }
 
+
   held(b: Btn): boolean {
     return (this.pressedBits & (1 << b)) !== 0;
   }

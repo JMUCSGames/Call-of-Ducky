@@ -100,7 +100,9 @@ graph, sim tick, draw calls, internal resolution and live render settings.
     scratch it: use grenades, the rocket launcher or another tank.
   - **Mounted MG:** fast and accurate, turns 75° either side, overheats if you hold the trigger (HEAT on the
     HUD). **Rocket launcher:** one big shot every 4 s. Neither can be destroyed; the sandbags are cover.
-  - Driving into an opponent hurts them; a wrecked vehicle throws everyone out and explodes.
+  - Ramming an opponent with the jeep at speed hurts them. A moving tank drives right over opponents (and
+    teammates, with friendly fire on), killing them outright, downed or not; otherwise teammates are pushed aside.
+    A wrecked vehicle throws everyone out and explodes.
 - **Health (Arena):** health comes back after 4 seconds without being hit. Red screen edges show low health; red arcs
   around the crosshair point at whoever is shooting you.
 - **Downed and revive:** at 0 HP you go down: you crawl with your pistol while a bleed-out timer runs. A teammate holds

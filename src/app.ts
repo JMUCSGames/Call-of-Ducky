@@ -285,6 +285,10 @@ export class App {
 
   private beforeFrame(dt: number): void {
     this.pads.poll();
+    // Logitech MODE check: in the lobby and in play, not in menus (holding the D-pad scrolls there).
+    if (this.menus.length === 0 && (this.state === 'lobby' || this.state === 'playing')) {
+      for (const s of this.slots.active) if (s.source instanceof PadSource) s.source.watchMode(dt);
+    }
     this.loop.timeScale = this.state === 'playing' || this.state === 'results' ? this.sim.timeScale : 1;
     if (!this.sfx.running && [...this.pads.pads.values()].some((p) => p.anyJustPressed())) this.sfx.resume();
     if (this.state === 'lobby') this.updateLobby(dt);
@@ -448,7 +452,7 @@ export class App {
 
     const first = humans[0];
     const signature =
-      this.slots.slots.map((s) => (s ? `${s.source.kind}:${s.source.label}:${s.settings.aimAssistLevel}` : '-')).join('|') +
+      this.slots.slots.map((s) => (s ? `${s.source.kind}:${s.source.label}:${s.settings.aimAssistLevel}:${s.source.warning ?? ''}:${!!s.source.alert}` : '-')).join('|') +
       this.sfx.running +
       this.modeIndex +
       this.diffIndex +
@@ -960,7 +964,8 @@ export class App {
         rect,
         color: s.color,
         label: `P${s.index + 1} · ${s.source.label}`,
-        banner: s.source.connected ? null : 'Controller disconnected',
+        banner: s.source.connected ? (s.source.warning ?? null) : 'Controller disconnected',
+        alert: s.source.connected ? (s.source.alert ?? null) : null,
         pos: { x: m.pos.x, z: m.pos.z },
         yaw: m.yaw,
         life:

@@ -120,6 +120,71 @@ describe('PadSource commands', () => {
   });
 });
 
+describe('Logitech MODE detection', () => {
+  const F310 = 'Logitech Gamepad F310 (STANDARD GAMEPAD Vendor: 046d Product: c21d)';
+  const DT = 1 / 60;
+  /** Feed `n` frames of one pad state through the manager and the source's MODE watch. */
+  function setup(id = F310) {
+    let gp = fakePad({ id });
+    const m = new GamepadManager(() => [gp]);
+    m.poll();
+    const src = new PadSource(m.pads.get(0)!);
+    const feed = (state: Partial<GamepadLike> & { pressed?: number[] }, n: number) => {
+      for (let i = 0; i < n; i++) {
+        gp = fakePad({ id, ...state });
+        m.poll();
+        src.watchMode(DT);
+      }
+    };
+    return { src, feed };
+  }
+
+  it('ignores D-pad taps and the real stick', () => {
+    const { src, feed } = setup();
+    for (let i = 0; i < 20; i++) {
+      feed({ pressed: [Btn.Up] }, 6); // a ping
+      feed({}, 20);
+    }
+    feed({ axes: [0.3, -0.6, 0, 0] }, 30);
+    feed({ axes: [0, -1, 0, 0] }, 60); // pushed all the way
+    expect(src.warning).toBeNull();
+    expect(src.alert).toBeNull();
+  });
+
+  it('flashes as soon as they try to walk with MODE on, and keeps a banner until it is off', () => {
+    const { src, feed } = setup();
+    feed({ axes: [0.4, -0.5, 0, 0] }, 10); // walking normally
+    feed({}, 30);
+    // MODE pressed (not reported); they push the stick: it arrives as the D-pad.
+    feed({ pressed: [Btn.Up] }, 15);
+    expect(src.alert).toBeNull(); // not yet: could be a long ping
+    feed({ pressed: [Btn.Up] }, 10);
+    expect(src.alert).toContain('MODE');
+    expect(src.warning).toContain('MODE');
+    // Let go: the flash fades, the banner stays.
+    feed({}, 60 * 3);
+    expect(src.alert).toBeNull();
+    expect(src.warning).toContain('MODE');
+    // The physical D-pad now drives the stick axes: full or nothing, which doesn't clear it.
+    feed({ axes: [0, -1, 0, 0] }, 20);
+    expect(src.warning).toContain('MODE');
+    // Try to walk again: flashes again.
+    feed({ pressed: [Btn.Left] }, 25);
+    expect(src.alert).toContain('MODE');
+    // MODE off: the real stick moves through in-between positions. All clear.
+    feed({ axes: [0, -0.5, 0, 0] }, 1);
+    expect(src.alert).toBeNull();
+    expect(src.warning).toBeNull();
+  });
+
+  it('never fires for other controllers', () => {
+    const { src, feed } = setup('Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)');
+    feed({ pressed: [Btn.Up] }, 200);
+    expect(src.alert).toBeNull();
+    expect(src.warning).toBeNull();
+  });
+});
+
 describe('PlayerSlots', () => {
   it('hands a lost slot to the next pad that presses a button, preferring the same model', () => {
     let list: (GamepadLike | null)[] = [fakePad({ index: 0 })];

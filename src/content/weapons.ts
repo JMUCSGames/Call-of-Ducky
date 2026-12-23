@@ -310,6 +310,19 @@ export type WeaponId = keyof typeof WEAPONS;
 
 /** Three guns: full auto, semi-auto, single shot (pump or bolt). */
 export type Loadout = [WeaponId, WeaponId, WeaponId];
+/**
+ * Fully zoomed, the crosshair moves across the screen at most this fast
+ * relative to unzoomed aiming. Screen speed is look scale × zoom, so a 7× scope
+ * at the weapon's own 0.22 would be 1.5× as jumpy as hip-fire. Fine aim is
+ * the point of zooming.
+ */
+export const ZOOM_SCREEN_SPEED = 0.85;
+
+/** Look speed multiplier at full zoom: the weapon's own, capped so high zoom stays steady on screen. */
+export function zoomedLook(adsZoom: number, adsLook: number): number {
+  return Math.min(adsLook, ZOOM_SCREEN_SPEED / adsZoom);
+}
+
 export const LOADOUT_SIZE = 3;
 
 /**

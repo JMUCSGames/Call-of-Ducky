@@ -71,7 +71,8 @@ export class LobbyScreen extends Screen {
         const assist = slot.source.kind === 'pad' ? `<div class="assist">Aim assist: <span>◀ ${esc(aimAssistName(slot.settings))} ▶</span><br><small>D-pad left/right</small></div>` : '';
         const r = roles[i];
         const role = r ? `<div class="role"${r.color ? ` style="color:${r.color}"` : ''}>${esc(r.name)} <small>${esc(r.brief)}<br>${r.hint}</small></div>` : '';
-        return `<div class="slot" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div>${role}${assist}<div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
+        const warn = slot.source.alert || slot.source.warning ? `<div class="warn">${esc(slot.source.alert ?? slot.source.warning!)}</div>` : '';
+        return `<div class="slot${slot.source.alert ? ' alerting' : ''}" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div>${warn}${role}${assist}<div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
       })
       .join('');
     this.el.innerHTML = `

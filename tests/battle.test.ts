@@ -17,8 +17,8 @@ beforeAll(async () => {
   await Promise.all([initPhysics(), initNav()]);
 });
 
-function battleSim(seed = 3) {
-  return new Sim({ level: buildLevelData(BATTLEFIELD), mode: 'battle', difficulty: 'veteran', seed });
+function battleSim(seed = 3, friendlyFire?: boolean) {
+  return new Sim({ level: buildLevelData(BATTLEFIELD), mode: 'battle', difficulty: 'veteran', seed, friendlyFire });
 }
 
 /** Step with fixed commands per slot; collect events. */
@@ -170,6 +170,43 @@ describe('vehicles', () => {
     const l = jeep.toLocal(foe.motor.state.pos);
     expect(Math.abs(l.x) > 1.2 || Math.abs(l.z) > 2.4).toBe(true);
     sim.dispose();
+  });
+
+  it('tank drives over an opponent, even slowly, and kills them', () => {
+    const sim = battleSim();
+    const tank = sim.vehicles.find((v) => v.def.kind === 'tank' && v.team === 0)!;
+    const driver = place(sim, 0, 0, 0, -30);
+    sim.enterSeat(driver, tank, 0);
+    const ahead = tank.toWorld({ x: 0.5, y: 0, z: -10 });
+    const foe = place(sim, 1, 1, ahead.x, ahead.z);
+    const downed = tank.toWorld({ x: -0.8, y: 0, z: -16 });
+    const crawler = place(sim, 2, 1, downed.x, downed.z);
+    sim.trainingDown(crawler);
+    const start = { ...tank.pos };
+    // A third of full throttle: well under ramming speed.
+    run(sim, 60 * 7, () => new Map([[0, { ...EMPTY_COMMAND, moveY: 0.3 }]]));
+    expect(Math.abs(tank.speed)).toBeLessThan(3);
+    expect(foe.health.state).toBe('dead');
+    expect(crawler.health.state).toBe('dead');
+    expect(driver.stats.kills).toBe(1);
+    // Rolled right over them: not stopped or turned aside.
+    expect(Math.hypot(tank.pos.x - start.x, tank.pos.z - start.z)).toBeGreaterThan(12);
+    sim.dispose();
+  });
+
+  it('tank pushes teammates aside with friendly fire off, and crushes them with it on', () => {
+    for (const ff of [false, true]) {
+      const sim = battleSim(3, ff);
+      const tank = sim.vehicles.find((v) => v.def.kind === 'tank' && v.team === 0)!;
+      const driver = place(sim, 0, 0, 0, -30);
+      sim.enterSeat(driver, tank, 0);
+      const ahead = tank.toWorld({ x: 0.5, y: 0, z: -10 });
+      const mate = place(sim, 1, 0, ahead.x, ahead.z);
+      run(sim, 60 * 5, () => new Map([[0, { ...EMPTY_COMMAND, moveY: 0.3 }]]));
+      expect(mate.health.state).toBe(ff ? 'dead' : 'up');
+      if (!ff) expect(mate.health.hp).toBe(100);
+      sim.dispose();
+    }
   });
 
   it('mounted MG: stays inside its arc and cuts down an opponent in front', () => {

@@ -48,6 +48,8 @@ export interface HudPlayer {
   radio: string | null;
   /** Centered banner text (e.g. "Controller disconnected"), or null. */
   banner: string | null;
+  /** Flashing full-view alert (a controller problem they just ran into), or null. */
+  alert?: string | null;
   /** Flying the recon drone: thermal overlay and status line (HTML). */
   drone: string | null;
   /** Hacking minigame state, while uploading. */
@@ -95,6 +97,7 @@ interface ViewEls {
   root: HTMLDivElement;
   tag: HTMLDivElement;
   banner: HTMLDivElement;
+  alert: HTMLDivElement;
   cross: HTMLDivElement;
   hit: HTMLDivElement;
   scope: HTMLDivElement;
@@ -183,7 +186,9 @@ export class Hud {
       e.ammo.style.bottom = r.y + r.h >= 1 ? `${sx}vh` : '1.2vh';
       setText(e.tag.firstElementChild as HTMLElement, p.label);
       setText(e.banner, p.banner ?? '');
-      e.banner.style.display = p.banner ? 'block' : 'none';
+      e.banner.style.display = p.banner && !p.alert ? 'block' : 'none';
+      setText(e.alert, p.alert ?? '');
+      e.alert.style.display = p.alert ? 'flex' : 'none';
 
       e.hitLeft = Math.max(0, e.hitLeft - dt);
       e.hit.style.opacity = e.hitLeft > 0 ? '1' : '0';
@@ -370,6 +375,7 @@ export class Hud {
     const hit = div('hud-hit');
     hit.innerHTML = '<i></i><i></i><i></i><i></i>';
     const banner = div('hud-banner');
+    const alert = div('hud-alert');
     const prompt = div('hud-prompt');
     const ammo = div('hud-ammo');
     const weaponName = div('name');
@@ -391,10 +397,10 @@ export class Hud {
     const objective = div('hud-objective');
     const radio = div('hud-radio');
     tag.append(document.createElement('span'), health, mission, objective);
-    root.append(vignette, scope, drone, markers, dmg, tag, radio, cross, hit, prompt, interact, status, banner, ammo, hack, rf);
+    root.append(vignette, scope, drone, markers, dmg, tag, radio, cross, hit, prompt, interact, status, banner, ammo, hack, rf, alert);
     this.root.append(root);
     return {
-      root, tag, banner, cross, hit, scope, mils, drone, hack, rf, ammo, weaponName, count, frags, inv, reloadBar, prompt, hitLeft: 0,
+      root, tag, banner, alert, cross, hit, scope, mils, drone, hack, rf, ammo, weaponName, count, frags, inv, reloadBar, prompt, hitLeft: 0,
       vignette, health, dmg, markers, interact, interactText, status, mission, objective, radio, hurts: [], hurtFlash: 0,
     };
   }

@@ -38,6 +38,8 @@ export interface VehicleDef {
   /** Turn rate at full steering, rad/s (cars need speed to turn; tanks pivot in place). */
   turnRate: number;
   pivot: boolean;
+  /** Drives over people: anyone it may hurt who ends up under it while it's moving is crushed (tanks). */
+  crushes: boolean;
   /** Hit points; Infinity = can't be destroyed (emplacements are cover). */
   health: number;
   /** Bullet damage taken × this; explosions × `blastMult`. */
@@ -76,6 +78,7 @@ export const VEHICLES: Record<VehicleKind, VehicleDef> = {
     drag: 3,
     turnRate: 1.5,
     pivot: false,
+    crushes: false,
     health: 500,
     bulletMult: 0.5,
     blastMult: 1,
@@ -98,6 +101,7 @@ export const VEHICLES: Record<VehicleKind, VehicleDef> = {
     drag: 4,
     turnRate: 0.85,
     pivot: true,
+    crushes: true,
     health: 1500,
     bulletMult: 0.04,
     blastMult: 0.75,
@@ -118,6 +122,7 @@ export const VEHICLES: Record<VehicleKind, VehicleDef> = {
     drag: 0,
     turnRate: 0,
     pivot: false,
+    crushes: false,
     health: Infinity,
     bulletMult: 0,
     blastMult: 0,
@@ -137,6 +142,7 @@ export const VEHICLES: Record<VehicleKind, VehicleDef> = {
     drag: 0,
     turnRate: 0,
     pivot: false,
+    crushes: false,
     health: Infinity,
     bulletMult: 0,
     blastMult: 0,

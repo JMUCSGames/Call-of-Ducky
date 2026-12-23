@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { FRAG, WEAPONS, type Loadout } from '../src/content/weapons';
+import { FRAG, WEAPONS, ZOOM_SCREEN_SPEED, zoomedLook, type Loadout } from '../src/content/weapons';
+import { MOUNTED_GUNS } from '../src/content/vehicles';
 import { Rng } from '../src/core/rng';
 import { ASSIST, findAssistTarget, frictionScale } from '../src/game/aimAssist';
 import { Sim } from '../src/game/sim';
@@ -204,5 +205,19 @@ describe('determinism', () => {
       return [p.motor.state.pos, p.motor.state.yaw, p.weapons.mag.mag, dummy.health, dummy.alive];
     };
     expect(go()).toEqual(go());
+  });
+});
+
+describe('zoomed look speed', () => {
+  it('never moves the crosshair across the screen faster zoomed than unzoomed', () => {
+    const all = [...Object.values(WEAPONS), ...Object.values(MOUNTED_GUNS).map((g) => g.weapon)];
+    for (const w of all) {
+      const look = zoomedLook(w.adsZoom, w.adsLook);
+      expect(look * w.adsZoom, w.id).toBeLessThanOrEqual(ZOOM_SCREEN_SPEED + 1e-9);
+      expect(look, w.id).toBeLessThanOrEqual(w.adsLook);
+    }
+    // Scopes slow right down; low-zoom sights barely change.
+    expect(zoomedLook(WEAPONS.longshot.adsZoom, WEAPONS.longshot.adsLook)).toBeLessThan(0.13);
+    expect(zoomedLook(WEAPONS.rifle.adsZoom, WEAPONS.rifle.adsLook)).toBeGreaterThan(0.6);
   });
 });

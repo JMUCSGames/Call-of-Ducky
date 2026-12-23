@@ -11,10 +11,19 @@ const now = () => performance.now() / 1000;
 const DEG = Math.PI / 180;
 
 /** Where a player's commands come from. Online play (M7) adds a remote source. */
+/** D-pad held this long with an idle left stick = MODE is on and they're trying to walk. */
+const MODE_HOLD = 0.35;
+/** How long the MODE alert flashes after they stop trying. */
+const MODE_FLASH = 2.5;
+
 export interface InputSource {
   readonly kind: 'pad' | 'kbm' | 'bot';
   readonly label: string;
   readonly connected: boolean;
+  /** A problem with the device the player should fix (shown in the lobby and on their screen). */
+  readonly warning?: string | null;
+  /** Flash that player's screen with this right now (a problem they just ran into). */
+  readonly alert?: string | null;
   /** Build this tick's command. Called once per sim tick. */
   command(dt: number, settings: InputSettings): PlayerCommand;
   /** Pause / menu button pressed this frame. */
@@ -45,6 +54,50 @@ export class PadSource implements InputSource {
   private readonly navX = new NavRepeat();
 
   constructor(public pad: PadState | null) {}
+
+  /**
+   * Logitech pads have a MODE button that swaps the left stick and the D-pad
+   * (its light comes on). Browsers don't report the button, so we read it from
+   * the sticks: with MODE on, pushing the real left stick arrives as a D-pad
+   * held down while the left stick reads idle, which nobody does on purpose
+   * in play. The real stick moving through in-between positions means MODE
+   * is off again (a D-pad driving the stick only ever reads 0 or full).
+   */
+  private modeOn = false;
+  /** Seconds the D-pad has been held with the left stick idle. */
+  private dpadHeld = 0;
+  /** Seconds left of the flashing alert. */
+  private alertLeft = 0;
+
+  /** Call every frame the player is in the lobby or playing (not in menus, where holding the D-pad scrolls). */
+  watchMode(dt: number): void {
+    const pad = this.pad;
+    if (!pad?.connected || pad.profile.kind !== 'logitech') return;
+    this.alertLeft = Math.max(0, this.alertLeft - dt);
+    const l = pad.stick('left');
+    const mag = Math.hypot(l.x, l.y);
+    if (mag > 0.25 && mag < 0.9) {
+      this.modeOn = false;
+      this.dpadHeld = 0;
+      this.alertLeft = 0;
+      return;
+    }
+    const dpad = pad.held(Btn.Up) || pad.held(Btn.Down) || pad.held(Btn.Left) || pad.held(Btn.Right);
+    this.dpadHeld = dpad && mag < 0.2 ? this.dpadHeld + dt : 0;
+    if (this.dpadHeld >= MODE_HOLD) {
+      // Just switched on, or still trying to walk with it on: flash.
+      this.modeOn = true;
+      this.alertLeft = MODE_FLASH;
+    }
+  }
+
+  get warning(): string | null {
+    return this.modeOn ? 'MODE light is on: the left stick is working as the D-pad. Press MODE to turn it off.' : null;
+  }
+
+  get alert(): string | null {
+    return this.alertLeft > 0 ? 'Press MODE on your controller! Its light is on, so the left stick can’t move you.' : null;
+  }
 
   settingsPressed(): boolean {
     return !!this.pad?.justPressed(Btn.West);

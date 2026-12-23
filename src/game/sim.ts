@@ -1,5 +1,5 @@
 import { DIFFICULTIES, ENEMIES, type DifficultyDef, type DifficultyId, type EnemyDef } from '../content/enemies';
-import { DEFAULT_LOADOUTS, FRAG, MELEE, type Loadout, type WeaponDef } from '../content/weapons';
+import { DEFAULT_LOADOUTS, FRAG, MELEE, zoomedLook, type Loadout, type WeaponDef } from '../content/weapons';
 import { Rng } from '../core/rng';
 import { Act, has, pressed, type PlayerCommand, EMPTY_COMMAND } from '../input/command';
 import { generateCover, type CoverPoint } from '../world/cover';
@@ -120,6 +120,9 @@ export const BOT_DAMAGE = { recruit: 0.5, veteran: 0.7, hardmode: 0.9 } as const
 /** Getting run over: damage per m/s of the vehicle's speed, above this speed. */
 const RAM_DAMAGE = 7;
 const RAM_SPEED = 3;
+/** A crushing vehicle (tank) rolls over people above this speed, m/s. */
+const CRUSH_SPEED = 0.5;
+const CRUSH_REACH = 0.3;
 /** A vehicle blowing up: blast around it. */
 const WRECK_BLAST = { radius: 6, inner: 2, max: 120 } as const;
 /** Enemy rounds lose some punch at long range. */
@@ -693,7 +696,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     const assist = level > 0;
 
     // Look sensitivity drops while aiming (weapon tuning × the player's setting).
-    const adsLook = 1 + (w.def.adsLook * c.adsLook - 1) * w.ads;
+    const adsLook = 1 + (zoomedLook(w.def.adsZoom, w.def.adsLook) * c.adsLook - 1) * w.ads;
     let yawDelta = c.yawDelta * adsLook;
     let pitchDelta = c.pitchDelta * adsLook;
 
@@ -851,7 +854,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
     const zoomWanted = seat.gun && has(cmd, Act.Ads) ? 1 : 0;
     p.seat!.zoom += Math.max(-dt / 0.18, Math.min(dt / 0.18, zoomWanted - p.seat!.zoom));
-    const look = 1 - 0.45 * p.seat!.zoom;
+    const gw = v.gun.weapon;
+    const look = 1 + (zoomedLook(gw.adsZoom, gw.adsLook) * cmd.adsLook - 1) * p.seat!.zoom;
     m.yaw = wrap(m.yaw + cmd.yawDelta * look);
     m.pitch = Math.max(-1.2, Math.min(1.2, m.pitch + cmd.pitchDelta * look));
     m.vel.x = m.vel.y = m.vel.z = 0;
@@ -939,7 +943,11 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     p.motor.body.setNextKinematicTranslation(at);
   }
 
-  /** People overlapping a moving vehicle are pushed clear; hit fast enough, they get hurt. */
+  /**
+   * People overlapping a moving vehicle are pushed clear; hit fast enough, they get hurt.
+   * A tank instead rolls over anyone it may hurt (the other team, or anyone with
+   * friendly fire on): up or downed, they're killed outright and left behind it.
+   */
   private shove(v: Vehicle): void {
     const b = v.def.box;
     const driver = this.players.get(v.driver);
@@ -950,9 +958,19 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       const lz = l.z - b.at.z;
       const ex = b.half.x + MOVE.radius;
       const ez = b.half.z + MOVE.radius;
-      if (Math.abs(lx) >= ex || Math.abs(lz) >= ez || l.y < -1 || l.y > b.at.y + b.half.y) continue;
-      const fast = Math.abs(v.speed) > RAM_SPEED;
-      if (fast && driver && (this.hostile(driver, q) || this.friendlyFire)) this.damagePlayer(q, Math.abs(v.speed) * RAM_DAMAGE, v.pos, driver.slot);
+      if (l.y < -1 || l.y > b.at.y + b.half.y) continue;
+      const victim = !!driver && (this.hostile(driver, q) || this.friendlyFire);
+      // A player's own movement keeps them just clear of the hull, so a tank reaches a little further.
+      const reach = victim && v.def.crushes && Math.abs(v.speed) > CRUSH_SPEED ? CRUSH_REACH : 0;
+      if (Math.abs(lx) >= ex + reach || Math.abs(lz) >= ez + reach) continue;
+      if (reach > 0) {
+        // Down, then finish: two hits so the kill and the death are both counted.
+        let r = this.damagePlayer(q, 1e6, v.pos, driver!.slot);
+        if (r === 'downed' || q.health.state === 'downed') r = this.damagePlayer(q, 1e6, v.pos, driver!.slot);
+        if (r === 'died') continue;
+      } else if (victim && Math.abs(v.speed) > RAM_SPEED) {
+        this.damagePlayer(q, Math.abs(v.speed) * RAM_DAMAGE, v.pos, driver!.slot);
+      }
       // Out the nearest side.
       const out = Math.abs(lx) / ex > Math.abs(lz) / ez ? { x: b.at.x + Math.sign(lx || 1) * (ex + 0.05), y: 0, z: l.z } : { x: l.x, y: 0, z: b.at.z + Math.sign(lz || 1) * (ez + 0.05) };
       const w = v.toWorld(out);

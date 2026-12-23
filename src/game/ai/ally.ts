@@ -1,3 +1,4 @@
+import { zoomedLook } from '../../content/weapons';
 import { Rng } from '../../core/rng';
 import { Act, EMPTY_COMMAND, type PlayerCommand } from '../../input/command';
 import { angleDiff, anglesTo } from '../aimAssist';
@@ -198,7 +199,7 @@ export class AllyBrain {
     }
     const w = p.weapons;
     // The sim slows look while aiming; ask for more so the AI turns at the same rate.
-    const lookScale = 1 + (w.def.adsLook - 1) * w.ads;
+    const lookScale = 1 + (zoomedLook(w.def.adsZoom, w.def.adsLook) - 1) * w.ads;
     const maxTurn = ALLY.turnRate * dt;
     const yawDelta = clamp(angleDiff(wantYaw, m.yaw), maxTurn) / lookScale;
     const pitchDelta = clamp(wantPitch - m.pitch, maxTurn) / lookScale;

@@ -161,6 +161,34 @@ body {
   white-space: nowrap;
 }
 
+/* Controller problem the player just ran into: the whole view flashes so they can't miss it. */
+.hud-alert {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8%;
+  text-align: center;
+  font-weight: 800;
+  font-size: calc(var(--ui-scale, 1) * clamp(20px, 3.4vh, 52px));
+  color: #1a1a1a;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+  animation: hud-alert-flash 0.5s steps(1) infinite;
+  z-index: 5;
+}
+@keyframes hud-alert-flash {
+  0% { background: rgba(255, 204, 61, 0.88); box-shadow: inset 0 0 0 10px #ff3b2f; }
+  50% { background: rgba(255, 204, 61, 0.35); box-shadow: inset 0 0 0 10px #ffcc3d; }
+}
+.lobby .slot.alerting {
+  animation: lobby-alert-flash 0.5s steps(1) infinite;
+}
+@keyframes lobby-alert-flash {
+  0% { background: rgba(255, 204, 61, 0.55); }
+  50% { background: transparent; }
+}
+
 /* ---------- Screens (TV-legible: large type, high contrast, inside the safe area) ---------- */
 .screen {
   position: absolute;
@@ -214,6 +242,15 @@ body {
 .lobby .slot.empty {
   border-style: dashed;
   opacity: 0.6;
+}
+.lobby .slot .warn {
+  margin: 0.4em 0;
+  padding: 0.3em 0.5em;
+  border-radius: 6px;
+  background: #ffcc3d;
+  color: #1a1a1a;
+  font-weight: 700;
+  font-size: 0.85em;
 }
 .lobby .slot .ally {
   font-weight: 700;
