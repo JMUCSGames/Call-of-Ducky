@@ -46,4 +46,7 @@ export type SimEvent =
   | { type: 'slowMo'; seconds: number; scale: number }
   /** Got into (`on`) or out of a vehicle or mounted gun. */
   | { type: 'vehicle'; slot: number; vehicle: number; on: boolean }
-  | { type: 'vehicleDestroyed'; id: number; pos: Vec3 };
+  | { type: 'vehicleDestroyed'; id: number; pos: Vec3 }
+  | { type: 'healThrow'; slot: number }
+  | { type: 'healCloud'; pos: Vec3; radius: number }
+  | { type: 'powerup'; slot: number; kind: 'healBomb'; pos: Vec3 };

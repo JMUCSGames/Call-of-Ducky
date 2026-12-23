@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { THEMES, type ThemeDef } from '../content/themes';
 import { Character, playerFinish, releaseSculpt, sculptCharacter, teamFinish } from '../render/character';
 import { VehicleModels } from '../render/vehicleModels';
+import { AddonModels } from '../render/addonModels';
+import type { LookValues } from '../content/looks';
 import type { SeatDef } from '../content/vehicles';
 import type { Vehicle } from './vehicle';
 import { DUMMY } from './targets';
@@ -28,6 +30,8 @@ const DEG = Math.PI / 180;
 
 interface PlayerView {
   slot: number;
+  /** Body color (Toy Soldiers pets are molded in it). */
+  finish: number;
   camera: THREE.PerspectiveCamera;
   body: THREE.Group;
   character: Character;
@@ -58,6 +62,7 @@ export class GameView {
   private enemyModels: EnemyModels;
   private hostageModels: HostageModels;
   private vehicleModels: VehicleModels;
+  private addonModels: AddonModels;
   private theme: ThemeDef = THEMES.classic;
   /** Tactical-map diamonds for pings (pooled). */
   private readonly pingMarkers: THREE.Mesh[] = [];
@@ -68,6 +73,7 @@ export class GameView {
   private readonly grenadeMeshes: THREE.Mesh[] = [];
   private readonly grenadeGeo = new THREE.SphereGeometry(0.07, 8, 6);
   private readonly grenadeMat = new THREE.MeshStandardMaterial({ color: THEMES.classic.grenade, roughness: 0.7 });
+  private readonly healBombMat = new THREE.MeshStandardMaterial({ color: 0x47d46b, emissive: 0x0d5a22, roughness: 0.4 });
   private readonly mineMeshes: THREE.Mesh[] = [];
   private readonly mineGeo = new THREE.CylinderGeometry(0.28, 0.32, 0.12, 12);
   private readonly mineMat = new THREE.MeshStandardMaterial({ color: 0x3a3a2c, emissive: 0xff2a1a, emissiveIntensity: 0.8, roughness: 0.6 });
@@ -97,6 +103,7 @@ export class GameView {
     this.enemyModels = new EnemyModels(scene, MAP_LAYER);
     this.hostageModels = new HostageModels(scene, MAP_LAYER);
     this.vehicleModels = new VehicleModels(scene, this.theme);
+    this.addonModels = new AddonModels(scene, this.theme);
   }
 
   /** Cosmetic theme for characters, guns and effects. Call between missions (players re-added after). */
@@ -108,6 +115,8 @@ export class GameView {
     this.hostageModels.dispose();
     this.vehicleModels.dispose();
     this.vehicleModels = new VehicleModels(this.scene, theme);
+    this.addonModels.dispose();
+    this.addonModels = new AddonModels(this.scene, theme);
     this.effects = new Effects(this.scene, theme);
     this.enemyModels = new EnemyModels(this.scene, MAP_LAYER, theme);
     this.hostageModels = new HostageModels(this.scene, MAP_LAYER, theme);
@@ -143,6 +152,7 @@ export class GameView {
     this.enemyModels.reset();
     this.hostageModels.reset();
     this.vehicleModels.reset();
+    this.addonModels.reset();
     this.bars.clear();
     for (const g of this.dummyMeshes) this.scene.remove(g);
     this.dummyMeshes.length = 0;
@@ -176,13 +186,16 @@ export class GameView {
     return this.layout;
   }
 
-  /** `team` (Battle): dress the body in the team's color instead of the player's. */
-  addPlayer(slot: number, color: string, local = true, team?: { index: number; color: string }): void {
+  /**
+   * `team` (Battle): dress the body in the team's color instead of the player's.
+   * `look`: the player's own color, face and hair (team colors still win in Battle).
+   */
+  addPlayer(slot: number, color: string, local = true, team?: { index: number; color: string }, look?: LookValues): void {
     this.removePlayer(slot);
     this.pingColors[slot] = color;
     const t = this.theme;
-    const finish = team ? teamFinish(t, team.index, new THREE.Color(team.color).getHex()) : playerFinish(t, slot, new THREE.Color(color).getHex());
-    const character = new Character(sculptCharacter(t, finish, slot), t.id === 'potty');
+    const finish = team ? teamFinish(t, team.index, new THREE.Color(team.color).getHex()) : (look?.color ?? playerFinish(t, slot, new THREE.Color(color).getHex()));
+    const character = new Character(sculptCharacter(t, finish, slot, false, look), t.id === 'potty');
     const body = new THREE.Group();
     body.add(character.root);
     body.traverse(o => o.layers.set(bodyLayer(slot)));
@@ -204,7 +217,7 @@ export class GameView {
     // Only your own target health bars.
     for (const l of ALL_BAR_LAYERS) if (l !== barLayer(slot)) camera.layers.disable(l);
     camera.layers.disable(droneLayer(slot));
-    this.views.set(slot, { slot, camera, body, character, viewmodel: new Viewmodel({ theme: this.theme, player: finish }), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1, local, chute });
+    this.views.set(slot, { slot, finish, camera, body, character, viewmodel: new Viewmodel({ theme: this.theme, player: finish }), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1, local, chute });
     this.relayout();
   }
 
@@ -346,6 +359,9 @@ export class GameView {
     this.enemyModels.sync(sim.enemies, alpha, dt);
     this.hostageModels.sync(sim.hostages, alpha);
     this.vehicleModels.sync(sim.vehicles, alpha, dt);
+    const pets = [];
+    for (const p of sim.players.values()) if (p.pet) pets.push(p.pet);
+    this.addonModels.sync(pets, sim.healClouds, sim.powerups, alpha, dt, (slot) => this.views.get(slot)?.finish ?? 0x50892e);
     this.syncPings(sim);
     this.syncGrenades(sim, alpha);
     this.syncMines(sim, dt);
@@ -678,6 +694,7 @@ export class GameView {
     this.grenadeMeshes.forEach((m, i) => {
       const g = list[i];
       m.visible = !!g;
+      if (g) m.material = g.kind === 'heal' ? this.healBombMat : this.grenadeMat;
       if (g) m.position.set(g.prev.x + (g.pos.x - g.prev.x) * alpha, g.prev.y + (g.pos.y - g.prev.y) * alpha, g.prev.z + (g.pos.z - g.prev.z) * alpha);
     });
   }

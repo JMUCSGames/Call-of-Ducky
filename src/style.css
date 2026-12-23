@@ -726,6 +726,12 @@ body {
 
 /* ---- M6 menus (pause, settings) ---- */
 .screen.menu { background: rgba(8, 10, 14, 0.9); z-index: 5; }
+/* Character menu: the 3D preview turns on the left, the panel sits on the right. */
+.screen.menu.preview {
+  background: linear-gradient(90deg, rgba(8, 10, 14, 0.35) 0 40%, rgba(8, 10, 14, 0.92) 52%);
+  align-items: flex-end;
+}
+.screen.menu.preview .panel { width: min(52vw, calc(var(--ui-scale, 1) * 34em)); }
 .menu .panel {
   display: flex;
   flex-direction: column;

@@ -1,9 +1,14 @@
 import { FRAG } from '../content/weapons';
+import { HEAL_BOMB } from './powerups';
 import { RAPIER } from '../world/physics';
 import type { Vec3 } from './player/motor';
 
+export type GrenadeKind = 'frag' | 'heal';
+
 export interface Grenade {
   id: number;
+  /** A frag explodes; a healing bomb bursts into a healing cloud. */
+  kind: GrenadeKind;
   owner: number;
   body: RAPIER.RigidBody;
   fuse: number;
@@ -18,13 +23,15 @@ export class Grenades {
 
   constructor(private readonly world: RAPIER.World) {}
 
-  throw(owner: number, eye: Vec3, dir: Vec3): void {
+  throw(owner: number, eye: Vec3, dir: Vec3, kind: GrenadeKind = 'frag'): void {
     const start = { x: eye.x + dir.x * 0.6, y: eye.y + dir.y * 0.6 - 0.1, z: eye.z + dir.z * 0.6 };
-    this.launch(owner, start, { x: dir.x * FRAG.throwSpeed, y: dir.y * FRAG.throwSpeed + FRAG.throwUp, z: dir.z * FRAG.throwSpeed });
+    // Healing bombs are lobbed short, to land among your own people.
+    const t = kind === 'heal' ? HEAL_BOMB : FRAG;
+    this.launch(owner, start, { x: dir.x * t.throwSpeed, y: dir.y * t.throwSpeed + t.throwUp, z: dir.z * t.throwSpeed }, kind);
   }
 
   /** Launch from `start` with an exact velocity (enemy throws are aimed this way). */
-  launch(owner: number, start: Vec3, vel: Vec3): void {
+  launch(owner: number, start: Vec3, vel: Vec3, kind: GrenadeKind = 'frag'): void {
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(start.x, start.y, start.z)
@@ -34,7 +41,7 @@ export class Grenades {
         .setCcdEnabled(true),
     );
     this.world.createCollider(RAPIER.ColliderDesc.ball(0.07).setDensity(800).setRestitution(0.35).setFriction(0.8), body);
-    this.list.push({ id: this.nextId++, owner, body, fuse: FRAG.fuse, pos: { ...start }, prev: { ...start } });
+    this.list.push({ id: this.nextId++, kind, owner, body, fuse: kind === 'heal' ? HEAL_BOMB.fuse : FRAG.fuse, pos: { ...start }, prev: { ...start } });
   }
 
   /** Tick fuses; returns grenades that exploded this tick (already removed from the world). */

@@ -39,6 +39,10 @@ import { BATTLE, TEAMS } from './game/battle';
 import { shotWeapon } from './content/vehicles';
 import { buildLevelData, buildLevelVisuals, disposeLevelVisuals, type LevelSpec, type LevelVisuals } from './world/levelSpec';
 import type { LevelData } from './world/level';
+import { LOOK_FIELDS, loadLook, lookValues, saveLook, type Look, type LookValues } from './content/looks';
+import { CharacterPreview } from './render/characterPreview';
+import { playerFinish } from './render/character';
+import { PET_REVIVER_BASE, PET_SPECS } from './game/pet';
 
 type State = 'lobby' | 'playing' | 'paused' | 'results';
 
@@ -123,6 +127,11 @@ export class App {
   private readonly commands = new Map<number, PlayerCommand>();
   /** AI allies in this run, by slot (the slots nobody joined). */
   private readonly allies = new Map<number, AllyBrain>();
+  /** Each player slot's character look (Settings → Character, saved per slot). */
+  private readonly looks: Look[] = Array.from({ length: MAX_PLAYERS }, (_, i) => loadLook(i));
+  private readonly preview = new CharacterPreview();
+  /** The Character menu, while it's open (its owner's slot shows in the preview). */
+  private characterMenu: { menu: Menu; slot: number } | null = null;
   private lobbySignature = '';
   private pauseSignature = '';
   private lobbyTime = 0;
@@ -313,6 +322,7 @@ export class App {
     this.renderer.beginFrame();
     if (this.state === 'lobby') {
       this.renderLobbyBackdrop();
+      this.renderCharacterPreview(frameSeconds);
     } else {
       this.view.sync(this.sim, alpha, frameSeconds);
       for (const e of this.frameEvents) this.handleEvent(e);
@@ -549,7 +559,9 @@ export class App {
       for (const slot of this.slots.active) {
         const spawn = this.levelData.playerSpawns[slot.index]!;
         this.sim.addPlayer(slot.index, spawn, this.levelData.markers[`spawn_${slot.index + 1}`]?.yaw ?? 0);
-        this.view.addPlayer(slot.index, slot.color);
+        const look = this.lookOf(slot.index);
+        this.view.addPlayer(slot.index, slot.color, true, undefined, look);
+        this.sim.setPet(slot.index, look.pet);
       }
       this.addAllies();
     }
@@ -586,7 +598,10 @@ export class App {
       const team = this.teamOf(slot);
       const s = this.slots.slots[slot]!;
       this.sim.addBattlePlayer(slot, team, counts[team]!++, false);
-      this.view.addPlayer(slot, s.color, true, { index: team, color: TEAMS[team]!.color });
+      // Faces and pets come along; the body stays in team colors.
+      const look = this.lookOf(slot);
+      this.view.addPlayer(slot, s.color, true, { index: team, color: TEAMS[team]!.color }, look);
+      this.sim.setPet(slot, look.pet);
     }
     const want = counts.map((n, t) => (this.bench ? n : this.settings.allies ? Math.max(n, BATTLE.teamSize) : n > 0 ? n : counts[1 - t]!));
     const seed = this.sim.rng.int(1, 1e9);
@@ -735,6 +750,10 @@ export class App {
 
   private popMenu(): void {
     const closed = this.menus.pop();
+    if (closed && closed.menu === this.characterMenu?.menu) {
+      this.characterMenu = null;
+      this.lobby.el.style.visibility = '';
+    }
     this.menuNote = '';
     if (this.menus.length === 0) {
       this.menuScreen.show(false);
@@ -749,6 +768,8 @@ export class App {
 
   private closeMenus(): void {
     this.menus = [];
+    this.characterMenu = null;
+    this.lobby.el.style.visibility = '';
     this.menuScreen.show(false);
     this.safeGuide.classList.remove('on');
   }
@@ -766,7 +787,10 @@ export class App {
       owner: owner ? { name: `P${owner.index + 1} · ${owner.source.label}`, color: owner.color } : undefined,
       footer,
       note: this.menuNote,
+      preview: !!this.characterMenu && top.menu === this.characterMenu.menu,
     });
+    // The lobby cards would cover the character preview.
+    this.lobby.el.style.visibility = this.characterMenu && top.menu === this.characterMenu.menu ? 'hidden' : '';
     this.safeGuide.classList.toggle('on', top.menu.current?.label === 'TV safe area');
   }
 
@@ -808,11 +832,55 @@ export class App {
       row('Swap weapon', 'Y', 'E'),
       row('Vehicle / gun: in · out · seat', 'X · X · Y', 'F · F · E'),
       row(`Throw ${g}`, 'RB', 'G'),
+      row('Healing bomb', 'LB', 'H'),
       row('Ping', 'D-pad ▲', 'Q'),
       row('Jump · crouch', 'A · B', 'Space · C'),
       row('Sprint · melee', 'L3 · R3', 'Shift · V'),
       row('Pause', 'Start', 'P / Esc'),
     ]);
+  }
+
+  private lookOf(slot: number): LookValues {
+    return lookValues(this.looks[slot]!);
+  }
+
+  /** Settings → Character (lobby): pick color, face, hair and service animal, with a turning 3D preview. */
+  private openCharacter(slot: Slot): void {
+    const look = this.looks[slot.index]!;
+    const items = (Object.keys(LOOK_FIELDS) as (keyof Look)[]).map((k) => {
+      const f = LOOK_FIELDS[k];
+      return {
+        label: f.label,
+        value: () => f.options[look[k]]?.name ?? '',
+        change: (d: number) => {
+          look[k] = (look[k] + d + f.options.length) % f.options.length;
+          saveLook(slot.index, look);
+        },
+        hint:
+          k === 'pet'
+            ? 'Follows you everywhere and revives you when you go down (slower than a teammate). Animals can’t be hurt.'
+            : k === 'color'
+              ? 'Theme = your slot’s usual color. In Battle you wear your team’s color.'
+              : undefined,
+      };
+    });
+    const menu = new Menu('CHARACTER', [...items, { label: 'Done', activate: () => this.popMenu() }]);
+    this.characterMenu = { menu, slot: slot.index };
+    this.pushMenu(menu, slot.index);
+  }
+
+  /** The Character menu is on top: draw its owner's preview beside the panel. */
+  private renderCharacterPreview(dt: number): void {
+    const top = this.menus[this.menus.length - 1];
+    const cm = this.characterMenu;
+    if (!cm || top?.menu !== cm.menu) return;
+    const slot = this.slots.slots[cm.slot];
+    const color = playerFinish(this.theme, cm.slot, new THREE.Color(slot?.color ?? PLAYER_COLORS[cm.slot]!).getHex());
+    this.preview.set(this.theme, color, cm.slot, this.lookOf(cm.slot));
+    const w = this.renderer.canvas.clientWidth;
+    const h = this.renderer.canvas.clientHeight;
+    // Left 45% of the screen (the panel sits on the right).
+    this.preview.render(this.renderer.gl, dt, { x: 0, y: 0, w: Math.round(w * 0.45), h });
   }
 
   private openSettings(slot: Slot): void {
@@ -832,6 +900,7 @@ export class App {
           get: () => !!document.fullscreenElement,
           toggle: () => this.toggleFullscreen(),
         },
+        character: this.state === 'lobby' ? () => this.openCharacter(slot) : undefined,
         done: () => this.popMenu(),
       },
     });
@@ -975,7 +1044,7 @@ export class App {
                 state: h.state,
                 bleed: h.bleed,
                 revive: h.revive,
-                reviver: h.reviver >= 0 ? `P${h.reviver + 1}` : null,
+                reviver: h.reviver >= PET_REVIVER_BASE ? `Your ${p.pet ? PET_SPECS[p.pet.kind].name.toLowerCase() : 'animal'}` : h.reviver >= 0 ? this.playerName(h.reviver) : null,
                 spectating: h.state === 'dead' ? this.spectating(p) : null,
                 returns: this.sim.run ? 'NEXT OBJECTIVE' : this.sim.battle ? 'NEXT BATTLE' : 'NEXT WAVE',
               }
@@ -994,6 +1063,7 @@ export class App {
           magSize: w.def.magSize,
           reserve: w.mag.reserve,
           grenades: w.grenades,
+          healBombs: p.healBombs,
           reload: w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1,
           spreadPx: this.view.spreadToPixels(s.index, w.spread(moving)),
           infinite: w.infiniteReserve,
@@ -1342,6 +1412,16 @@ export class App {
       case 'reload':
         if (this.allies.has(e.slot)) break;
         this.sfx.reload(this.panFor(e.slot));
+        break;
+      case 'healCloud': {
+        const near = this.nearestPlayer(e.pos);
+        const s = this.sim.players.get(near.slot)?.motor.state.pos;
+        const d = s ? Math.hypot(s.x - e.pos.x, s.z - e.pos.z) : 0;
+        this.sfx.heal(this.panFor(near.slot), Math.max(0.2, 1 - d / 35));
+        break;
+      }
+      case 'powerup':
+        if (!this.sim.players.get(e.slot)?.ai) this.sfx.pickup(this.panFor(e.slot));
         break;
       case 'explosion': {
         let nearest = Infinity;

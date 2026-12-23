@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ThemeDef } from '../content/themes';
+import type { EyesId, HairId, LookValues, MouthId } from '../content/looks';
 import { MOVE, type MotorState } from '../game/player/motor';
 
 const slate = 0x333333,
@@ -56,6 +57,11 @@ class Sculpt {
     this.add(hull, color, 0, 0, 0.035);
   }
 
+  /** Any geometry (arcs for mouths). */
+  shape(g: THREE.BufferGeometry, c: number, x: number, y: number, z: number) {
+    this.add(g, c, x, y, z);
+  }
+
   box(c: number, x: number, y: number, z: number, w: number, h: number, d: number, tilt = 0, radius = 0.018) {
     this.add(new RoundedBoxGeometry(w, h, d, 1, radius).rotateX(tilt), c, x, y, z);
   }
@@ -92,7 +98,8 @@ function joint(parent: THREE.Group, x: number, y: number, z: number) {
 }
 
 /** Coordinates are in meters, feet at the origin, forward along -Z. */
-export function sculptCharacter(theme: ThemeDef, color: number, slot: number, heavy = false) {
+/** `look`: a player's chosen face, hair and skin (none = the stock helmet and visor). */
+export function sculptCharacter(theme: ThemeDef, color: number, slot: number, heavy = false, look?: LookValues) {
   const root = new THREE.Group();
   const duck = theme.id === 'potty';
   const toy = theme.id === 'toy';
@@ -101,7 +108,7 @@ export function sculptCharacter(theme: ThemeDef, color: number, slot: number, he
   const enemy = slot < 0;
   const body = joint(root, 0, 0, 0);
   if (brick) {
-    sculptBrickFigure(theme, body, color, slot, heavy);
+    sculptBrickFigure(theme, body, color, slot, heavy, look);
     return root;
   }
   const head = joint(body, 0, duck ? 1.14 : 1.43, duck ? -0.16 : -0.045);
@@ -119,11 +126,15 @@ export function sculptCharacter(theme: ThemeDef, color: number, slot: number, he
     s.oval(color, 0, 0.21, 0, 0.432, 0.444, 0.425, 0, 0, 36);
     for (const side of sides) {
       const x = side * 0.205;
-      s.oval(0x171523, x, 0.295, -0.362, 0.058, 0.078, 0.038, 0, 0, 24);
-      s.oval(0xffffff, x - 0.012, 0.322, -0.393, 0.017, 0.021, 0.012);
-      s.oval(0xffffff, x + 0.012, 0.273, -0.397, 0.008, 0.008, 0.005);
+      if (look) eye(s, look.eyes, x, 0.295, -0.37, 2.2, side, color);
+      else {
+        s.oval(0x171523, x, 0.295, -0.362, 0.058, 0.078, 0.038, 0, 0, 24);
+        s.oval(0xffffff, x - 0.012, 0.322, -0.393, 0.017, 0.021, 0.012);
+        s.oval(0xffffff, x + 0.012, 0.273, -0.397, 0.008, 0.008, 0.005);
+      }
       s.oval(color, side * 0.13, 0.635, 0.04, 0.065, 0.105, 0.065, -0.6, side * 0.33);
     }
+    if (look) duckExtras(s, look);
     s.oval(color, 0, 0.66, 0.04, 0.084, 0.134, 0.085, -0.63);
     s.oval(bill, 0, 0.085, -0.434, 0.201, 0.062, 0.158, -0.06, 0, 32);
     s.oval(slot === 0 ? 0xae3811 : slate, 0, 0.125, -0.45, 0.21, 0.021, 0.166, 0, 0, 32);
@@ -171,9 +182,21 @@ export function sculptCharacter(theme: ThemeDef, color: number, slot: number, he
     s.rod(dark, [0, 1.32, 0], [0, 1.53, -0.04], 0.106);
     s.bake(body, mat);
 
-    s.oval(dark, 0, 0.14, 0, 0.154, 0.192, 0.165, 0, 0, 24);
-    s.box(dark, 0, 0.064, -0.052, 0.21, 0.136, 0.197, 0, 0.05);
-    if (toy) {
+    const skin = look?.skin ?? (toy ? color : 0xd6a27a);
+    if (look) {
+      // A face under the helmet, goggles pushed up on the brim.
+      s.oval(skin, 0, 0.14, 0, 0.154, 0.192, 0.165, 0, 0, 24);
+      face(s, look, -0.158, 0.165, 0.085);
+      s.box(black, 0, 0.28, -0.168, 0.3, 0.055, 0.06, -0.3, 0.02);
+      s.box(lens, 0, 0.284, -0.19, 0.26, 0.038, 0.03, -0.3, 0.012);
+      hair(s, look, 0.39, 0.215, 0.17);
+    } else {
+      s.oval(dark, 0, 0.14, 0, 0.154, 0.192, 0.165, 0, 0, 24);
+      s.box(dark, 0, 0.064, -0.052, 0.21, 0.136, 0.197, 0, 0.05);
+    }
+    if (look) {
+      // The face is drawn above.
+    } else if (toy) {
       s.oval(color, 0, 0.113, -0.154, 0.034, 0.046, 0.045);
       s.box(color, 0, 0.048, -0.15, 0.081, 0.014, 0.02);
       for (const side of sides) {
@@ -228,9 +251,9 @@ export function sculptCharacter(theme: ThemeDef, color: number, slot: number, he
 }
 
 /** A blocky building-brick figure, on the same joints as the soldier so it shares its walk. */
-function sculptBrickFigure(theme: ThemeDef, body: THREE.Group, color: number, slot: number, heavy: boolean) {
+function sculptBrickFigure(theme: ThemeDef, body: THREE.Group, color: number, slot: number, heavy: boolean, look?: LookValues) {
   const enemy = slot < 0;
-  const yellow = 0xffd23a,
+  const yellow = look?.skin ?? 0xffd23a,
     black = 0x15181d,
     grey = 0x3b4250;
   const legs = enemy ? theme.rifleman.vest : grey;
@@ -256,8 +279,13 @@ function sculptBrickFigure(theme: ThemeDef, body: THREE.Group, color: number, sl
 
   // Round head with a face, under a studded helmet.
   s.rod(yellow, [0, 0, 0], [0, 0.27, 0], 0.15);
-  for (const side of sides) s.oval(black, side * 0.055, 0.16, -0.146, 0.022, 0.03, 0.012);
-  s.box(black, 0, 0.085, -0.147, 0.085, 0.016, 0.01, 0, 0.004);
+  if (look) {
+    face(s, look, -0.146, 0.16, 0.085);
+    hair(s, look, 0.4, 0.222, 0.16);
+  } else {
+    for (const side of sides) s.oval(black, side * 0.055, 0.16, -0.146, 0.022, 0.03, 0.012);
+    s.box(black, 0, 0.085, -0.147, 0.085, 0.016, 0.01, 0, 0.004);
+  }
   s.oval(hat, 0, 0.25, 0, 0.172, 0.11, 0.172, 0, 0, 24);
   s.rod(hat, [0, 0.225, 0], [0, 0.245, 0], 0.19);
   s.rod(hat, [0, 0.33, 0], [0, 0.4, 0], 0.075);
@@ -289,6 +317,157 @@ function sculptBrickFigure(theme: ThemeDef, body: THREE.Group, color: number, sl
     s.box(legs, 0, -0.005, -0.045, 0.21, 0.134, 0.32, 0, 0.02);
     s.bake(ankle, mat);
   }
+}
+
+const INK = 0x15181d;
+const WHITE = 0xffffff;
+
+/** Eyes and mouth on the front of a round head (`z` = the face's front surface). */
+function face(s: Sculpt, look: LookValues, z: number, eyeY: number, mouthY: number) {
+  if (look.eyes === 'shades') {
+    s.box(INK, 0, eyeY, z - 0.004, 0.2, 0.05, 0.016, 0, 0.012);
+    s.box(0x3a6f9a, 0, eyeY + 0.004, z - 0.012, 0.17, 0.03, 0.006, 0, 0.006);
+  } else for (const side of [-1, 1]) eye(s, look.eyes, side * 0.058, eyeY, z, 1, side, INK);
+  // The beard sits in front of the chin; the mouth goes on the beard.
+  const mz = look.hair === 'beard' ? z - 0.022 : z;
+  mouth(s, look.mouth, mouthY, mz, 1);
+}
+
+/** One eye centred at x, y on a surface at z, scaled by k (1 = a person's head). */
+function eye(s: Sculpt, style: EyesId, x: number, y: number, z: number, k: number, side: number, lid: number) {
+  const f = z + 0.004 * k; // sink slightly into the surface
+  switch (style) {
+    case 'big':
+      s.oval(WHITE, x, y, f, 0.032 * k, 0.038 * k, 0.012 * k);
+      s.oval(INK, x, y - 0.004 * k, f - 0.008 * k, 0.019 * k, 0.023 * k, 0.008 * k);
+      s.oval(WHITE, x - 0.006 * k, y + 0.004 * k, f - 0.014 * k, 0.006 * k, 0.007 * k, 0.004 * k);
+      return;
+    case 'happy':
+      s.rod(INK, [x - 0.024 * k, y - 0.008 * k, f - 0.004 * k], [x, y + 0.01 * k, f - 0.004 * k], 0.007 * k);
+      s.rod(INK, [x, y + 0.01 * k, f - 0.004 * k], [x + 0.024 * k, y - 0.008 * k, f - 0.004 * k], 0.007 * k);
+      return;
+    case 'sleepy':
+      s.oval(INK, x, y - 0.006 * k, f, 0.024 * k, 0.012 * k, 0.01 * k);
+      s.rod(lid === INK ? INK : lid, [x - 0.03 * k, y + 0.004 * k, f - 0.006 * k], [x + 0.03 * k, y + 0.004 * k, f - 0.006 * k], 0.008 * k);
+      return;
+    case 'shades':
+      s.oval(INK, x, y, f - 0.004 * k, 0.04 * k, 0.03 * k, 0.012 * k);
+      return;
+    default:
+      // Round (angry adds a brow sloping down toward the nose).
+      if (style === 'angry') s.rod(INK, [x + side * 0.03 * k, y + 0.05 * k, f - 0.006 * k], [x - side * 0.022 * k, y + 0.032 * k, f - 0.006 * k], 0.007 * k);
+      s.oval(INK, x, y, f, 0.022 * k, 0.03 * k, 0.012 * k);
+      s.oval(WHITE, x - 0.007 * k, y + 0.01 * k, f - 0.01 * k, 0.007 * k, 0.008 * k, 0.004 * k);
+  }
+}
+
+function mouth(s: Sculpt, style: MouthId, y: number, z: number, k: number) {
+  const f = z + 0.004 * k;
+  const arc = (up: boolean) => {
+    const g = new THREE.TorusGeometry(0.034 * k, 0.0065 * k, 6, 16, Math.PI);
+    if (!up) g.rotateZ(Math.PI);
+    s.shape(g, INK, 0, up ? y - 0.02 * k : y + 0.018 * k, f - 0.004 * k);
+  };
+  switch (style) {
+    case 'grin':
+      s.box(INK, 0, y, f, 0.09 * k, 0.036 * k, 0.012 * k, 0, 0.012 * k);
+      s.box(WHITE, 0, y + 0.006 * k, f - 0.006 * k, 0.076 * k, 0.014 * k, 0.006 * k, 0, 0.004 * k);
+      return;
+    case 'flat':
+      s.box(INK, 0, y, f, 0.06 * k, 0.011 * k, 0.012 * k, 0, 0.004 * k);
+      return;
+    case 'open':
+      s.oval(INK, 0, y, f, 0.02 * k, 0.026 * k, 0.012 * k);
+      return;
+    case 'tongue':
+      arc(false);
+      s.oval(0xff6f8a, 0.012 * k, y - 0.024 * k, f - 0.008 * k, 0.016 * k, 0.02 * k, 0.008 * k);
+      return;
+    case 'frown':
+      arc(true);
+      return;
+    default:
+      arc(false);
+  }
+}
+
+/**
+ * Hair showing under (or over) a helmet: `top` = helmet top, `brim` = brim
+ * height, `r` = head radius, all in head-joint space (face toward -Z).
+ */
+function hair(s: Sculpt, look: LookValues, top: number, brim: number, r: number) {
+  const c = look.hairColor;
+  const style: HairId = look.hair;
+  const below = brim - 0.05;
+  switch (style) {
+    case 'short':
+      for (const side of [-1, 1]) s.box(c, side * (r - 0.018), below + 0.01, 0.02, 0.03, 0.07, 0.07, 0, 0.012);
+      s.box(c, 0, below, r * 0.8, r * 1.3, 0.07, 0.05, 0, 0.02);
+      return;
+    case 'long':
+      s.oval(c, 0, below - 0.07, r * 0.62, r * 1.05, 0.2, 0.08);
+      for (const side of [-1, 1]) s.oval(c, side * r * 0.9, below - 0.07, 0.03, 0.04, 0.17, 0.1);
+      return;
+    case 'ponytail':
+      s.box(c, 0, below, r * 0.8, r * 1.2, 0.06, 0.05, 0, 0.02);
+      s.oval(c, 0, below + 0.01, r + 0.02, 0.04, 0.04, 0.04);
+      s.rod(c, [0, below, r + 0.04], [0, below - 0.26, r + 0.12], 0.045, 0.02);
+      return;
+    case 'pigtails':
+      for (const side of [-1, 1]) {
+        s.oval(c, side * (r + 0.03), below, 0.04, 0.045, 0.045, 0.045);
+        s.rod(c, [side * (r + 0.04), below - 0.02, 0.05], [side * (r + 0.07), below - 0.24, 0.08], 0.038, 0.018);
+      }
+      return;
+    case 'curly':
+      for (let i = 0; i <= 8; i++) {
+        const a = (-110 + i * 27.5) * (Math.PI / 180);
+        s.oval(c, Math.sin(a) * (r + 0.01), below - 0.01 + (i % 2) * 0.03, Math.cos(a) * (r + 0.01), 0.05, 0.05, 0.05);
+      }
+      return;
+    case 'mohawk':
+      for (let i = 0; i < 6; i++) s.oval(c, 0, top + 0.03 + Math.sin((i / 5) * Math.PI) * 0.04, -0.14 + i * 0.06, 0.025, 0.07, 0.04);
+      return;
+    case 'beard':
+      s.oval(c, 0, 0.055, -0.095, 0.125, 0.085, 0.08);
+      for (const side of [-1, 1]) s.box(c, side * (r - 0.02), below + 0.01, 0.0, 0.03, 0.09, 0.08, 0, 0.012);
+      return;
+    default:
+  }
+}
+
+/** Duck extras: a feather do on top, a beard, and what the bill is doing. */
+function duckExtras(s: Sculpt, look: LookValues) {
+  const c = look.hairColor;
+  switch (look.hair) {
+    case 'short':
+      for (let i = -1; i <= 1; i++) s.oval(c, i * 0.035, 0.66, -0.05, 0.03, 0.09, 0.03, -0.2, i * 0.4);
+      break;
+    case 'long':
+      s.oval(c, 0, 0.6, 0.12, 0.2, 0.1, 0.32, 0.4);
+      break;
+    case 'ponytail':
+      s.rod(c, [0, 0.58, 0.28], [0, 0.32, 0.58], 0.07, 0.03);
+      break;
+    case 'pigtails':
+      for (const side of [-1, 1]) s.rod(c, [side * 0.3, 0.52, 0.12], [side * 0.48, 0.3, 0.16], 0.06, 0.025);
+      break;
+    case 'curly':
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2;
+        s.oval(c, Math.sin(a) * 0.14, 0.64, Math.cos(a) * 0.14, 0.06, 0.06, 0.06);
+      }
+      break;
+    case 'mohawk':
+      for (let i = 0; i < 6; i++) s.oval(c, 0, 0.62 + Math.sin((i / 5) * Math.PI) * 0.06, -0.24 + i * 0.1, 0.03, 0.1, 0.05);
+      break;
+    case 'beard':
+      s.oval(c, 0, -0.03, -0.31, 0.16, 0.09, 0.11);
+      break;
+    default:
+  }
+  if (look.mouth === 'open' || look.mouth === 'grin') s.oval(0x3a1010, 0, 0.125, -0.52, 0.15, 0.03, 0.08);
+  if (look.mouth === 'tongue') s.oval(0xff6f8a, 0.03, 0.1, -0.6, 0.05, 0.018, 0.07);
 }
 
 export function releaseSculpt(root: THREE.Object3D) {

@@ -13,6 +13,8 @@ export interface SettingsMenuHooks {
   /** A shared setting changed (save and apply). */
   game(): void;
   fullscreen: { get(): boolean; toggle(): void };
+  /** Open this player's Character menu (lobby only: absent in game). */
+  character?: () => void;
   done(): void;
 }
 
@@ -151,5 +153,6 @@ export function settingsMenu(o: {
     G({ label: 'Reset game settings', activate: () => Object.assign(g, defaultGameSettings()) }),
     { label: 'Done', activate: () => h.done() },
   ];
-  return new Menu('SETTINGS', [...mine, ...shared]);
+  const top: MenuItem[] = h.character ? [{ section: `${o.playerName} · you`, label: 'Character…', activate: h.character, hint: 'Your color, face, hair and service animal.' }] : [];
+  return new Menu('SETTINGS', [...top, ...mine, ...shared]);
 }

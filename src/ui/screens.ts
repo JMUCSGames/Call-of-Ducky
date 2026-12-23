@@ -110,7 +110,9 @@ export class MenuScreen extends Screen {
     super('menu');
   }
 
-  render(menu: Menu, o: { owner?: { name: string; color: string }; footer: string; note?: string }): void {
+  /** `preview`: the panel moves aside so the 3D character preview behind it shows. */
+  render(menu: Menu, o: { owner?: { name: string; color: string }; footer: string; note?: string; preview?: boolean }): void {
+    this.el.classList.toggle('preview', !!o.preview);
     const item = menu.current;
     const rows = menu.items
       .map((it, i) => {

@@ -259,6 +259,7 @@ export class KeyboardMouseSource implements InputSource {
     if (k('Digit1') || k('KeyE')) actions |= Act.Swap;
     if (k('KeyV')) actions |= Act.Melee;
     if (k('KeyG')) actions |= Act.Lethal;
+    if (k('KeyH')) actions |= Act.Tactical;
 
     // Mouse movement is consumed by the first tick that reads it.
     const yawDelta = -this.mouseDX * s.mouseSensitivity;

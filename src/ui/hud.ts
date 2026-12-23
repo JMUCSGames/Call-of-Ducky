@@ -76,6 +76,8 @@ export interface HudPlayer {
     magSize: number;
     reserve: number;
     grenades: number;
+    /** Healing bombs carried (omitted in vehicles). */
+    healBombs?: number;
     /** 0–1 reload progress, or -1. */
     reload: number;
     /** Crosshair gap in CSS pixels. */
@@ -238,7 +240,7 @@ export class Hud {
         .join('');
       if (e.inv.innerHTML !== inv) e.inv.innerHTML = inv;
       e.count.classList.toggle('low', w.countText ? w.countText.startsWith('OVERHEAT') : w.mag <= Math.ceil(w.magSize * 0.25));
-      setText(e.frags, '● '.repeat(w.grenades).trim() || '—');
+      setText(e.frags, ('● '.repeat(w.grenades).trim() || '—') + (w.healBombs ? '  ' + '✚'.repeat(w.healBombs) : ''));
       e.reloadBar.style.display = w.reload >= 0 ? 'block' : 'none';
       e.reloadBar.style.setProperty('--p', String(Math.max(0, w.reload)));
 

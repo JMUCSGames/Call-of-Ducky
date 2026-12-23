@@ -1,4 +1,5 @@
 import { zoomedLook } from '../../content/weapons';
+import { PET_REVIVER_BASE } from '../pet';
 import { Rng } from '../../core/rng';
 import { Act, EMPTY_COMMAND, type PlayerCommand } from '../../input/command';
 import { angleDiff, anglesTo } from '../aimAssist';
@@ -13,6 +14,10 @@ const DEG = Math.PI / 180;
 
 /** Tuning for computer-controlled players (allies, and both sides' soldiers in Battle). */
 export const ALLY = {
+  /** Drop a healing bomb at your feet below this much health (or while reviving someone). */
+  healBelow: 45,
+  /** Seconds between an ally's healing bombs. */
+  healGap: 12,
   /** Re-check what's visible every N ticks (staggered by slot). */
   senseTicks: 6,
   sightRange: 50,
@@ -92,6 +97,7 @@ export class AllyBrain {
   /** An enemy tank in frag range, and the time until the next throw. */
   private armor: Vehicle | null = null;
   private nadeIn = 0;
+  private healIn = 0;
 
   constructor(readonly slot: number, seed: number) {
     this.rng = new Rng(seed);
@@ -124,6 +130,7 @@ export class AllyBrain {
     if (this.target && this.visible) this.reactLeft -= dt;
     this.sinceSeen = this.visible ? 0 : this.sinceSeen + dt;
     this.nadeIn -= dt;
+    this.healIn -= dt;
     const settle = Math.exp(-ALLY.settleRate * dt);
     this.errYaw *= settle;
     this.errPitch *= settle;
@@ -136,11 +143,13 @@ export class AllyBrain {
 
     // 1. Revive.
     const patient = downed ? null : this.patient(sim, p);
+    let reviving = false;
     if (patient) {
       this.task = 'revive';
       const q = patient.motor.state.pos;
       const d = Math.hypot(q.x - m.pos.x, q.z - m.pos.z);
       if (d < HEALTH.reviveRange - 0.45) {
+        reviving = true;
         this.path = [];
         actions |= Act.Interact;
       } else {
@@ -180,8 +189,12 @@ export class AllyBrain {
     let wantPitch = 0;
     const tgt = this.visible ? tgtChest : null;
     const busy = (actions & Act.Interact) !== 0;
-    const armor = !downed && !busy && this.armor && p.weapons.grenades > 0 && this.nadeIn <= 0 ? this.armor : null;
-    if (armor) {
+    // Healing bomb at our feet: hurt, or reviving someone out in the open.
+    const heal = !downed && p.healBombs > 0 && this.healIn <= 0 && (p.health.hp < ALLY.healBelow || reviving);
+    const armor = !heal && !downed && !busy && this.armor && p.weapons.grenades > 0 && this.nadeIn <= 0 ? this.armor : null;
+    if (heal) {
+      wantPitch = -1.25;
+    } else if (armor) {
       const c = armor.toWorld(armor.def.box.at);
       const a = anglesTo(eye, c);
       wantYaw = a.yaw;
@@ -205,7 +218,13 @@ export class AllyBrain {
     const pitchDelta = clamp(wantPitch - m.pitch, maxTurn) / lookScale;
 
     // Fire (or throw).
-    if (armor) {
+    if (heal) {
+      this.burst = 0;
+      if (m.pitch < -1.0) {
+        actions |= Act.Tactical;
+        this.healIn = ALLY.healGap;
+      }
+    } else if (armor) {
       this.burst = 0;
       if (Math.abs(angleDiff(wantYaw, m.yaw)) < 4 * DEG && Math.abs(wantPitch - m.pitch) < 4 * DEG) {
         actions |= Act.Lethal;
@@ -471,7 +490,8 @@ export class AllyBrain {
     let bestScore = Infinity;
     for (const q of sim.players.values()) {
       if (q === p || q.health.state !== 'downed' || sim.hostile(p, q)) continue;
-      if (q.health.reviver >= 0 && q.health.reviver !== p.slot) continue;
+      // Someone else is on it (a pet's slow revive doesn't count: take over).
+      if (q.health.reviver >= 0 && q.health.reviver !== p.slot && q.health.reviver < PET_REVIVER_BASE) continue;
       const s = q.motor.state.pos;
       const d = Math.hypot(s.x - me.x, s.z - me.z);
       if (d > ALLY.reviveRange) continue;

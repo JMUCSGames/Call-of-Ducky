@@ -28,6 +28,9 @@ import { bulletOffset, rightOf, spreadDir } from './weapons/ballistics';
 import { VEHICLES, vehicleMarker, type VehicleKind } from '../content/vehicles';
 import { Vehicle, wrap } from './vehicle';
 import { BATTLE, Battle } from './battle';
+import { PET, PET_REVIVER_BASE, Pet, type PetMode } from './pet';
+import { HEAL_BOMB, inCloud, type HealCloud, type PowerUp } from './powerups';
+import type { PetId } from '../content/looks';
 
 export type SimMode = 'range' | 'arena' | 'mission' | 'battle';
 
@@ -74,6 +77,10 @@ export interface SimPlayer {
   team: number;
   /** In a vehicle or on a mounted gun: which, which seat, and the gun's zoom (0..1). */
   seat: { vehicle: number; seat: number; zoom: number; idle: number } | null;
+  /** Healing bombs carried (thrown with Tactical). */
+  healBombs: number;
+  /** Service animal, if they brought one. */
+  pet: Pet | null;
 }
 
 type HitRef =
@@ -151,6 +158,10 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   /** Vehicles and mounted guns, by id (index). Placed from the level's `jeep_*`, `tank_*`, `mg_*`, `at_*` markers. */
   readonly vehicles: Vehicle[] = [];
   readonly battle: Battle | null;
+  /** Power-up pickups (healing bombs): from `powerup_*` markers and beside each ammo crate. */
+  readonly powerups: PowerUp[] = [];
+  readonly healClouds: HealCloud[] = [];
+  private nextCloud = 1;
   /** Events from the last step. */
   readonly events: SimEvent[] = [];
   targets: AiTarget[] = [];
@@ -214,6 +225,17 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     for (const [name, m] of Object.entries(this.level?.markers ?? {})) {
       const v = vehicleMarker(name);
       if (v) this.addVehicle(v.kind, m.pos, m.yaw, v.team);
+      if (name.startsWith('powerup_')) this.addPowerUp(m.pos);
+    }
+    // A healing bomb beside every ammo crate, on whichever side you can stand.
+    for (const c of this.level?.ammoCrates ?? []) {
+      for (const [dx, dz] of [[1.8, 0], [-1.8, 0], [0, 1.8], [0, -1.8]] as const) {
+        const want = { x: c.x + dx, y: c.y, z: c.z + dz };
+        const at = this.navMesh?.closest(want, { x: 0.4, y: 1.5, z: 0.4 });
+        if (!at) continue;
+        this.addPowerUp(at);
+        break;
+      }
     }
     const sim = this;
     this.ctx = {
@@ -493,6 +515,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       ai,
       team,
       seat: null,
+      healBombs: HEAL_BOMB.start,
+      pet: null,
     };
     this.players.set(slot, p);
     this.hitRefs.set(motor.collider.handle, { kind: 'player', slot });
@@ -545,6 +569,19 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     return !!v && !v.def.seats[p.seat!.seat]!.exposed;
   }
 
+  /** Give a player a service animal (or take it away). It appears beside them. */
+  setPet(slot: number, kind: PetId): void {
+    const p = this.players.get(slot);
+    if (!p) return;
+    p.pet = kind === 'none' ? null : new Pet(kind, slot);
+  }
+
+  addPowerUp(pos: Vec3): PowerUp {
+    const u: PowerUp = { id: this.powerups.length, kind: 'healBomb', pos: { ...pos }, respawn: 0 };
+    this.powerups.push(u);
+    return u;
+  }
+
   removePlayer(slot: number): void {
     const p = this.players.get(slot);
     if (!p) return;
@@ -589,6 +626,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       p.prevCmd = cmd;
     }
     this.stepVehicles(dt);
+    this.stepPets(dt);
+    this.stepPowerUps(dt);
 
     this.refreshTargets();
     for (const e of this.enemies) e.step(dt, this);
@@ -623,7 +662,10 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       this.enemies.splice(i, 1);
     }
 
-    for (const g of this.grenades.step(dt)) this.explode(g.owner, g.pos);
+    for (const g of this.grenades.step(dt)) {
+      if (g.kind === 'heal') this.healBurst(g.owner, g.pos);
+      else this.explode(g.owner, g.pos);
+    }
     this.pings.step(dt, (id) => {
       if (id < ENEMY_ID_BASE) {
         const d = this.dummies[id];
@@ -736,6 +778,89 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
     w.step(c, p.prevCmd, dt, m, this);
     if (pressed(cmd, p.prevCmd, Act.Ping)) this.ping(p);
+    if (h.state === 'up' && p.healBombs > 0 && pressed(cmd, p.prevCmd, Act.Tactical)) {
+      p.healBombs--;
+      this.grenades.throw(p.slot, eyeOf(m), viewDir(m.yaw, m.pitch), 'heal');
+      this.emit({ type: 'healThrow', slot: p.slot });
+    }
+  }
+
+  // ---------------------------------------------------------------- pets and power-ups
+
+  /**
+   * Pets follow their player; when the player goes down, the pet runs over and
+   * revives them (slower than a teammate, then a cooldown). A teammate can take
+   * over a pet's revive. Pets hide while their player rides a vehicle or
+   * parachutes, and catch up if left far behind.
+   */
+  private stepPets(dt: number): void {
+    for (const p of this.players.values()) {
+      const pet = p.pet;
+      if (!pet) continue;
+      const h = p.health;
+      const id = PET_REVIVER_BASE + p.slot;
+      const m = p.motor.state;
+      let mode: PetMode = 'follow';
+      if (p.seat || p.motor.chute || (!m.grounded && m.vel.y < -6)) mode = 'hide';
+      else if (h.state === 'dead') mode = 'wait';
+      else if (h.state === 'downed' && pet.cooldown <= 0 && (h.reviver < 0 || h.reviver === id)) mode = 'revive';
+      const beside = pet.step(dt, mode, { pos: m.pos, yaw: m.yaw, running: m.sprinting }, this.navMesh);
+      pet.reviving = mode === 'revive' && beside;
+      if (pet.reviving) {
+        // Same revive as a teammate's, just slower.
+        if (h.progressRevive(id, dt * (HEALTH.reviveTime / PET.reviveTime))) {
+          p.motor.downed = false;
+          pet.cooldown = PET.cooldown;
+          pet.reviving = false;
+          this.emit({ type: 'revived', slot: p.slot, by: id });
+        }
+      } else if (h.reviver === id) {
+        h.cancelRevive();
+      }
+    }
+  }
+
+  /** Pickups: walk over one (with room to carry it) to take it; it comes back later. Clouds heal. */
+  private stepPowerUps(dt: number): void {
+    for (const u of this.powerups) {
+      if (u.respawn > 0) {
+        u.respawn = Math.max(0, u.respawn - dt);
+        continue;
+      }
+      for (const p of this.players.values()) {
+        if (p.health.state !== 'up' || p.seat || p.healBombs >= HEAL_BOMB.max) continue;
+        const s = p.motor.state.pos;
+        if (Math.hypot(s.x - u.pos.x, s.z - u.pos.z) > HEAL_BOMB.pickupRange || Math.abs(s.y - u.pos.y) > 1.5) continue;
+        p.healBombs++;
+        u.respawn = HEAL_BOMB.respawn;
+        this.emit({ type: 'powerup', slot: p.slot, kind: u.kind, pos: { ...u.pos } });
+        break;
+      }
+    }
+    for (let i = this.healClouds.length - 1; i >= 0; i--) {
+      const c = this.healClouds[i]!;
+      c.left -= dt;
+      if (c.left <= 0) {
+        this.healClouds.splice(i, 1);
+        continue;
+      }
+      for (const p of this.players.values()) {
+        if (p.team !== c.team || p.seat || !inCloud(c, p.motor.state.pos)) continue;
+        const h = p.health;
+        if (h.state === 'up') h.hp = Math.min(HEALTH.max, h.hp + HEAL_BOMB.healRate * dt);
+        // Downed: the bleed-out clock stops while you're in it.
+        else if (h.state === 'downed') h.bleed = Math.min(h.bleedTotal, h.bleed + dt);
+      }
+    }
+  }
+
+  /** A healing bomb landed: a cloud for the thrower's side. */
+  private healBurst(owner: number, pos: Vec3): void {
+    const team = this.players.get(owner)?.team ?? 0;
+    const at = this.navMesh?.closest(pos, { x: 1, y: 2, z: 1 }) ?? pos;
+    const c: HealCloud = { id: this.nextCloud++, pos: { ...at }, radius: HEAL_BOMB.radius, left: HEAL_BOMB.duration, duration: HEAL_BOMB.duration, owner, team };
+    this.healClouds.push(c);
+    this.emit({ type: 'healCloud', pos: { ...at }, radius: c.radius });
   }
 
   // ---------------------------------------------------------------- vehicles
@@ -1162,7 +1287,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     let best: number = HEALTH.reviveRange;
     for (const q of this.players.values()) {
       if (q === p || q.health.state !== 'downed' || this.hostile(p, q)) continue;
-      if (q.health.reviver >= 0 && q.health.reviver !== p.slot) continue;
+      if (q.health.reviver >= 0 && q.health.reviver !== p.slot && q.health.reviver < PET_REVIVER_BASE) continue;
       const d = Math.hypot(q.motor.state.pos.x - pos.x, q.motor.state.pos.z - pos.z);
       if (d < best && Math.abs(q.motor.state.pos.y - pos.y) < 1.5) {
         best = d;

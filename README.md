@@ -40,6 +40,19 @@ graph, sim tick, draw calls, internal resolution and live render settings.
   AI allies, two-player split, field of view, quality (Auto / High / Balanced / Performance), dynamic resolution, HUD and menu
   size, TV safe area (a dashed frame shows the margin while you adjust it), fullscreen and an FPS counter. Everything
   is saved in the browser.
+- **Character** (lobby: Settings → Character…): each player picks a body color, skin tone, hair and hair color,
+  eyes, mouth and a service animal, with a turning 3D preview. Saved per player slot. "Theme" color keeps the
+  theme's usual look (slot color, green plastic…); in Battle everyone wears their team's color but keeps their face.
+  AI allies keep the stock look.
+- **Service animals:** a dog, cat, camel, alpaca, bear, honey badger or monkey follows you everywhere. When you go
+  down it runs over and revives you (5 s, against a teammate's 2.5 s), then rests for 45 s before it can do it again.
+  A teammate can take over its revive. Animals can't be hurt and don't block anything. They wait out vehicle rides and
+  parachute drops, and catch up if left behind.
+- **Healing bombs:** **LB** (H on keyboard) lobs one. It bursts into a rainbow cloud for 8 s: your side heals fast
+  inside it (40 HP/s, no wait), and a downed teammate's bleed-out timer stops while they're in it. In Battle it only
+  heals your own team. Everyone starts with one and carries up to two; pick more up from the green-cross pickups
+  next to every ammo crate (they come back after 40 s). AI teammates drop one at their feet when they're hurt or
+  reviving someone. The HUD shows them as ✚ next to your frags.
 - **Shoot (M2):** **RT** fire · **LT** aim down sights · **X** reload · **Y** swap weapon · **RB** frag grenade ·
   click **RS** melee. Keyboard: left mouse fire, right mouse aim, R reload, E swap, G frag, V melee.
 - **Loadout:** every player carries three guns, one full auto (rifle or SMG), one semi-auto (pistol) and one

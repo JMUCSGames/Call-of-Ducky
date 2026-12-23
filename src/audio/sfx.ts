@@ -252,6 +252,18 @@ export class Sfx {
     this.tone({ pan, gain: 0.16, freq: 990, decay: 0.18, delay: 0.12 });
   }
 
+  /** Healing bomb: a soft whoosh and a rising sparkle when the cloud blooms. */
+  heal(pan: number, gain = 1): void {
+    this.burst({ pan, gain: 0.25 * gain, freq: 700, q: 0.6, decay: 0.35 });
+    [784, 988, 1175, 1568].forEach((f, i) => this.tone({ pan, gain: 0.07 * gain, freq: f, decay: 0.3, delay: 0.05 + i * 0.06 }));
+  }
+
+  /** Picked up a power-up. */
+  pickup(pan: number): void {
+    this.tone({ pan, gain: 0.13, freq: 880, decay: 0.08 });
+    this.tone({ pan, gain: 0.13, freq: 1320, decay: 0.14, delay: 0.07 });
+  }
+
   ping(pan: number, enemy: boolean): void {
     if (!this.admit('mid', 0.2)) return;
     this.tone({ pan, gain: 0.14, freq: enemy ? 1250 : 1750, decay: 0.09 });
