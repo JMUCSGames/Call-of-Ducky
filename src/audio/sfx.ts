@@ -1,4 +1,4 @@
-export type SoundStyle = 'gun' | 'cap' | 'paint' | 'fart';
+export type SoundStyle = 'gun' | 'cap' | 'paint' | 'brick' | 'fart';
 
 /** Fart recordings in public/, served from the site root. */
 const FART_FILES = ['apebble-fart-4-228244.mp3', 'apebble-fart-5-228245.mp3', 'apebble-fart-6-228246.mp3', 'apebble-fart-8-228248.mp3'];
@@ -138,29 +138,39 @@ export class Sfx {
     this.tone({ pan: 0, gain: 0.06, freq: 1100, decay: 0.06, delay: 0.05, bus: 'ui' });
   }
 
-  shot(weapon: string, pan: number): void {
-    if (!this.admit('high', 0.3)) return;
-    const heavy = weapon === 'shotgun' || weapon === 'sniper';
+  /** A gunshot. `level` scales it (an ally's gun across the map); `priority` for the voice cap. */
+  shot(weapon: string, pan: number, level = 1, priority: 'mid' | 'high' = 'high'): void {
+    if (!this.admit(priority, 0.3)) return;
+    const big = weapon === 'cannon' || weapon === 'rocket';
+    const heavy = big || weapon === 'shotgun' || weapon === 'sniper';
     const quiet = weapon === 'pistol' || weapon === 'smg';
+    // Tank cannon and rocket launcher: a deep boom under whatever the theme's shot sounds like.
+    if (big) this.thump({ pan, gain: 1.1 * level, from: weapon === 'cannon' ? 95 : 160, to: 30, decay: weapon === 'cannon' ? 0.55 : 0.35 });
     switch (this.style) {
       case 'cap':
         // Toy cap gun: a sharp snap with a tinny ring.
-        this.burst({ pan, gain: heavy ? 0.7 : quiet ? 0.4 : 0.55, freq: heavy ? 2200 : 3200, q: 1.2, decay: heavy ? 0.12 : 0.05 });
-        this.tone({ pan, gain: 0.05, freq: heavy ? 1400 : 2100, decay: 0.06 });
+        this.burst({ pan, gain: (heavy ? 0.7 : quiet ? 0.4 : 0.55) * level, freq: heavy ? 2200 : 3200, q: 1.2, decay: heavy ? 0.12 : 0.05 });
+        this.tone({ pan, gain: 0.05 * level, freq: heavy ? 1400 : 2100, decay: 0.06 });
         return;
       case 'paint':
         // Paintball marker: a puff of air and a soft pop.
-        this.burst({ pan, gain: heavy ? 0.6 : quiet ? 0.3 : 0.42, freq: heavy ? 1400 : 2000, q: 1.6, decay: heavy ? 0.14 : 0.07 });
-        this.thump({ pan, gain: heavy ? 0.45 : 0.3, from: 420, to: 160, decay: 0.05 });
+        this.burst({ pan, gain: (heavy ? 0.6 : quiet ? 0.3 : 0.42) * level, freq: heavy ? 1400 : 2000, q: 1.6, decay: heavy ? 0.14 : 0.07 });
+        this.thump({ pan, gain: (heavy ? 0.45 : 0.3) * level, from: 420, to: 160, decay: 0.05 });
+        return;
+      case 'brick':
+        // Plastic blaster: a hard click-clack with a little spring.
+        this.burst({ pan, gain: (heavy ? 0.6 : quiet ? 0.32 : 0.45) * level, freq: heavy ? 2600 : 3800, q: 2.2, decay: 0.03 });
+        this.tone({ pan, gain: 0.07 * level, freq: heavy ? 900 : 1300, decay: 0.05 });
+        this.burst({ pan, gain: (heavy ? 0.4 : 0.25) * level, freq: heavy ? 3200 : 4600, q: 2.5, decay: 0.025, delay: 0.035 });
         return;
       case 'fart': {
         const len = weapon === 'sniper' ? 0.6 : weapon === 'shotgun' ? 0.42 : weapon === 'rifle' ? 0.15 : weapon === 'smg' ? 0.09 : 0.2;
-        this.fart({ pan, gain: heavy ? 0.8 : quiet ? 0.5 : 0.6, pitch: heavy ? 70 : quiet ? 140 : 105, len });
+        this.fart({ pan, gain: (heavy ? 0.8 : quiet ? 0.5 : 0.6) * level, pitch: heavy ? 70 : quiet ? 140 : 105, len });
         return;
       }
       default:
-        this.burst({ pan, gain: heavy ? 0.9 : quiet ? 0.45 : 0.6, freq: heavy ? 900 : 1600, q: 0.8, decay: heavy ? 0.28 : 0.1 });
-        this.thump({ pan, gain: heavy ? 0.9 : 0.5, from: heavy ? 140 : 180, to: 45, decay: heavy ? 0.22 : 0.09 });
+        this.burst({ pan, gain: (heavy ? 0.9 : quiet ? 0.45 : 0.6) * level, freq: heavy ? 900 : 1600, q: 0.8, decay: heavy ? 0.28 : 0.1 });
+        this.thump({ pan, gain: (heavy ? 0.9 : 0.5) * level, from: heavy ? 140 : 180, to: 45, decay: heavy ? 0.22 : 0.09 });
     }
   }
 
@@ -175,6 +185,11 @@ export class Sfx {
         // A big wet splat.
         this.burst({ pan, gain: 1.0 * gain, freq: 700, q: 0.6, decay: 0.45 });
         this.thump({ pan, gain: 0.8 * gain, from: 240, to: 60, decay: 0.3 });
+        return;
+      case 'brick':
+        // A pile of bricks clattering apart.
+        this.thump({ pan, gain: 0.7 * gain, from: 260, to: 80, decay: 0.2 });
+        for (let i = 0; i < 9; i++) this.burst({ pan, gain: (0.7 - i * 0.05) * gain, freq: 2400 + ((i * 1370) % 2600), q: 2.4, decay: 0.035, delay: 0.04 + i * 0.045 + (i % 3) * 0.012 });
         return;
       case 'fart':
         this.fart({ pan, gain: 1.1 * gain, pitch: 55, len: 1.3 });
@@ -208,6 +223,9 @@ export class Sfx {
         return;
       case 'paint':
         this.burst({ pan, gain: 0.3 * gain, freq: 1700, q: 1.8, decay: 0.06 });
+        return;
+      case 'brick':
+        this.burst({ pan, gain: 0.3 * gain, freq: 3000, q: 2.2, decay: 0.03 });
         return;
       case 'fart':
         this.fart({ pan, gain: 0.4 * gain, pitch: 120, len: 0.12 });
@@ -250,6 +268,12 @@ export class Sfx {
   /** Air strike called in: a falling whistle. */
   strike(pan: number): void {
     for (let i = 0; i < 6; i++) this.tone({ pan, gain: 0.06, freq: 1400 - i * 160, decay: 0.2, delay: i * 0.18 });
+  }
+
+  /** Getting into a vehicle or onto a gun (a clunk), or out (a lighter one). */
+  vehicle(pan: number, on: boolean): void {
+    this.thump({ pan, gain: on ? 0.5 : 0.35, from: on ? 160 : 220, to: 60, decay: 0.12 });
+    this.burst({ pan, gain: 0.18, freq: 2600, q: 2, decay: 0.03, delay: on ? 0.06 : 0 });
   }
 
   /** Drone up or down. */

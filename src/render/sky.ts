@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ThemeId } from '../content/themes';
 
-const zenith = { classic: 0x416987, toy: 0xb78b79, paint: 0x2087e6, potty: 0x5fbac9 };
+const zenith = { classic: 0x416987, toy: 0xb78b79, paint: 0x2087e6, bricks: 0x3d8fe0, potty: 0x5fbac9 };
 
 /** Camera-relative sky at the far plane, shared by all split-screen views. */
 export function makeSky(horizon: number, theme: ThemeId, sunlight: THREE.Vector3) {

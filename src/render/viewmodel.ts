@@ -71,6 +71,14 @@ export function buildGunModel(m: WeaponModel, look: GunLook = { theme: THEMES.cl
     cup.position.set(0, 0.035, muzzleZ - 0.03);
     group.add(cup);
     muzzleZ -= 0.07;
+  } else if (g.extra === 'studs') {
+    // Building-brick studs along the top, in the accent color, behind the sights.
+    const studMat = accent === mat ? mat : accent;
+    for (let i = 0; i < 3; i++) {
+      const stud = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.012, 10), studMat);
+      stud.position.set(i % 2 ? 0.016 : -0.016, 0.064, -m.body * 0.25 - i * 0.05);
+      group.add(stud);
+    }
   }
 
   addGrip(group, look.theme, look.player, m.body);

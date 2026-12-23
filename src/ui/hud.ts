@@ -66,6 +66,10 @@ export interface HudPlayer {
   rangefinder: string | null;
   weapon: {
     name: string;
+    /** In a vehicle: replaces the ammo count (heat, reload, speed). */
+    countText?: string;
+    /** No crosshair (driving a jeep). */
+    noCross?: boolean;
     mag: number;
     magSize: number;
     reserve: number;
@@ -212,7 +216,7 @@ export class Hud {
 
       const w = p.life?.state === 'dead' ? null : p.weapon;
       e.ammo.style.display = w ? 'block' : 'none';
-      e.cross.style.display = w || p.drone ? 'block' : 'none';
+      e.cross.style.display = (w && !w.noCross) || p.drone ? 'block' : 'none';
       if (p.drone) {
         e.cross.style.setProperty('--gap', '10px');
         e.cross.style.opacity = '1';
@@ -223,19 +227,19 @@ export class Hud {
       }
       setText(e.weaponName, w.name);
       const reserve = w.infinite ? '∞' : String(w.reserve);
-      setText(e.count, w.tool ? '' : `${w.mag} / ${reserve}`);
+      setText(e.count, w.countText ?? (w.tool ? '' : `${w.mag} / ${reserve}`));
       const inv = w.inventory
         .map((g) => `<div class="${g.current ? 'cur' : ''}"><span>${g.current ? '▸ ' : ''}${g.name}</span><span class="m">${g.mode}</span><span class="a">${g.mode === 'TOOL' ? '' : `${g.mag}/${w.infinite ? '∞' : g.reserve}`}</span></div>`)
         .join('');
       if (e.inv.innerHTML !== inv) e.inv.innerHTML = inv;
-      e.count.classList.toggle('low', w.mag <= Math.ceil(w.magSize * 0.25));
+      e.count.classList.toggle('low', w.countText ? w.countText.startsWith('OVERHEAT') : w.mag <= Math.ceil(w.magSize * 0.25));
       setText(e.frags, '● '.repeat(w.grenades).trim() || '—');
       e.reloadBar.style.display = w.reload >= 0 ? 'block' : 'none';
       e.reloadBar.style.setProperty('--p', String(Math.max(0, w.reload)));
 
       const hasReserve = w.infinite || w.reserve > 0;
       const prompt =
-        w.reload >= 0 ? '' : w.mag === 0 && !hasReserve ? 'NO AMMO · SWAP (Y)' : w.mag <= Math.ceil(w.magSize * 0.25) && hasReserve ? 'RELOAD' : '';
+        w.reload >= 0 || w.countText !== undefined ? '' : w.mag === 0 && !hasReserve ? 'NO AMMO · SWAP (Y)' : w.mag <= Math.ceil(w.magSize * 0.25) && hasReserve ? 'RELOAD' : '';
       setText(e.prompt, prompt);
 
       // Crosshair: four ticks pushed out by the spread; fades out while aiming.

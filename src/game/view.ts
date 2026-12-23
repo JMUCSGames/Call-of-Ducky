@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { THEMES, type ThemeDef } from '../content/themes';
-import { Character, playerFinish, releaseSculpt, sculptCharacter } from '../render/character';
+import { Character, playerFinish, releaseSculpt, sculptCharacter, teamFinish } from '../render/character';
+import { VehicleModels } from '../render/vehicleModels';
+import type { SeatDef } from '../content/vehicles';
+import type { Vehicle } from './vehicle';
 import { DUMMY } from './targets';
 import { ENEMY_ID_BASE } from './events';
 import { EnemyModels } from '../render/enemyModels';
@@ -16,8 +19,8 @@ import type { LevelVisuals } from '../world/levelSpec';
 import type { SimEvent } from './events';
 import type { Sim, SimPlayer } from './sim';
 
-/** Layer 0 = world. Player i's body is on layer 1 + i. Map markers on layer 5. */
-const bodyLayer = (slot: number) => 1 + slot;
+/** Layer 0 = world. Local player i's body is on layer 1 + i (so their own camera skips it). Map markers on layer 5. */
+const bodyLayer = (slot: number) => (slot < 4 ? 1 + slot : 0);
 const MAP_LAYER = 5;
 /** Player i's drone is on layer 8 + i, so the pilot's own camera doesn't sit inside it. */
 const droneLayer = (slot: number) => 8 + slot;
@@ -35,6 +38,10 @@ interface PlayerView {
   vfov: number;
   /** Viewport height in CSS pixels. */
   heightPx: number;
+  /** Has a viewport on this screen. AI allies (and, later, remote players) are only bodies in the world. */
+  local: boolean;
+  /** Parachute canopy over the body while dropping in. */
+  chute: THREE.Group;
 }
 
 /**
@@ -50,6 +57,7 @@ export class GameView {
   private readonly bars: TargetBars;
   private enemyModels: EnemyModels;
   private hostageModels: HostageModels;
+  private vehicleModels: VehicleModels;
   private theme: ThemeDef = THEMES.classic;
   /** Tactical-map diamonds for pings (pooled). */
   private readonly pingMarkers: THREE.Mesh[] = [];
@@ -88,6 +96,7 @@ export class GameView {
     this.bars = new TargetBars(scene);
     this.enemyModels = new EnemyModels(scene, MAP_LAYER);
     this.hostageModels = new HostageModels(scene, MAP_LAYER);
+    this.vehicleModels = new VehicleModels(scene, this.theme);
   }
 
   /** Cosmetic theme for characters, guns and effects. Call between missions (players re-added after). */
@@ -97,6 +106,8 @@ export class GameView {
     this.effects.dispose();
     this.enemyModels.dispose();
     this.hostageModels.dispose();
+    this.vehicleModels.dispose();
+    this.vehicleModels = new VehicleModels(this.scene, theme);
     this.effects = new Effects(this.scene, theme);
     this.enemyModels = new EnemyModels(this.scene, MAP_LAYER, theme);
     this.hostageModels = new HostageModels(this.scene, MAP_LAYER, theme);
@@ -131,6 +142,7 @@ export class GameView {
   reset(): void {
     this.enemyModels.reset();
     this.hostageModels.reset();
+    this.vehicleModels.reset();
     this.bars.clear();
     for (const g of this.dummyMeshes) this.scene.remove(g);
     this.dummyMeshes.length = 0;
@@ -164,21 +176,25 @@ export class GameView {
     return this.layout;
   }
 
-  addPlayer(slot: number, color: string): void {
+  /** `team` (Battle): dress the body in the team's color instead of the player's. */
+  addPlayer(slot: number, color: string, local = true, team?: { index: number; color: string }): void {
     this.removePlayer(slot);
     this.pingColors[slot] = color;
     const t = this.theme;
-    const finish = playerFinish(t, slot, new THREE.Color(color).getHex());
+    const finish = team ? teamFinish(t, team.index, new THREE.Color(team.color).getHex()) : playerFinish(t, slot, new THREE.Color(color).getHex());
     const character = new Character(sculptCharacter(t, finish, slot), t.id === 'potty');
     const body = new THREE.Group();
     body.add(character.root);
     body.traverse(o => o.layers.set(bodyLayer(slot)));
 
     // Big arrow for the tactical map, invisible to player cameras.
-    const marker = new THREE.Mesh(new THREE.ConeGeometry(1.2, 2.6, 3).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color }));
+    const marker = new THREE.Mesh(new THREE.ConeGeometry(1.2, 2.6, 3).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: team?.color ?? color }));
     marker.layers.set(MAP_LAYER);
     marker.position.y = 6;
     body.add(marker);
+    const chute = makeChute(team?.color ?? color);
+    chute.visible = false;
+    body.add(chute);
     this.scene.add(body);
 
     const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.05, this.quality.drawDistance);
@@ -188,7 +204,7 @@ export class GameView {
     // Only your own target health bars.
     for (const l of ALL_BAR_LAYERS) if (l !== barLayer(slot)) camera.layers.disable(l);
     camera.layers.disable(droneLayer(slot));
-    this.views.set(slot, { slot, camera, body, character, viewmodel: new Viewmodel({ theme: this.theme, player: finish }), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1 });
+    this.views.set(slot, { slot, camera, body, character, viewmodel: new Viewmodel({ theme: this.theme, player: finish }), lastYaw: 0, lastPitch: 0, vfov: 60, heightPx: 1, local, chute });
     this.relayout();
   }
 
@@ -207,8 +223,15 @@ export class GameView {
     this.relayout();
   }
 
+  /** Players with a viewport on this screen. */
+  private get localCount(): number {
+    let n = 0;
+    for (const v of this.views.values()) if (v.local) n++;
+    return n;
+  }
+
   private relayout(): void {
-    const n = this.views.size;
+    const n = this.localCount;
     this.layout = computeLayout(n, this.orientation);
     this.applyQuality(qualityFor(n, this.qualityLevel));
   }
@@ -216,7 +239,7 @@ export class GameView {
   setQualityLevel(level: QualityLevel): void {
     if (level === this.qualityLevel) return;
     this.qualityLevel = level;
-    this.applyQuality(qualityFor(this.views.size, level));
+    this.applyQuality(qualityFor(this.localCount, level));
   }
 
   /** Dynamic resolution: scale the preset's render resolution (1 = as the preset says). */
@@ -270,6 +293,7 @@ export class GameView {
     this.effects.setWarmup(false);
     this.enemyModels.setWarmup(false);
     for (const v of this.views.values()) {
+      if (!v.local) continue;
       v.viewmodel.setWarmup(true);
       gl.compile(v.viewmodel.scene, v.viewmodel.camera);
       v.viewmodel.setWarmup(false);
@@ -278,7 +302,7 @@ export class GameView {
 
   /** Viewport rect (normalized) for a slot, in render order. */
   viewRects(): { slot: number; rect: Rect }[] {
-    const slots = [...this.views.keys()].sort((a, b) => a - b);
+    const slots = [...this.views.values()].filter((v) => v.local).map((v) => v.slot).sort((a, b) => a - b);
     return slots.map((slot, i) => ({ slot, rect: this.layout.views[i]! }));
   }
 
@@ -300,6 +324,8 @@ export class GameView {
     if (e.type === 'shot') {
       const v = this.views.get(e.slot);
       const p = sim.players.get(e.slot);
+      // Mounted guns: the vehicle model is what fires, not the hand-held gun.
+      if (p?.seat) return;
       if (e.enemy === undefined) v?.character.fire();
       // One muzzle flash per shot, not per pellet.
       if (v && p && (e.tracer || p.weapons.def.pellets === 1)) v.viewmodel.onShot(p.weapons.def);
@@ -309,16 +335,17 @@ export class GameView {
   sync(sim: Sim, alpha: number, dt: number): void {
     for (const v of this.views.values()) {
       const p = sim.players.get(v.slot);
-      if (p) this.syncPlayer(v, p, alpha, dt);
+      if (p) this.syncPlayer(v, p, sim, alpha, dt);
     }
     // Spectators look over a living teammate's shoulder (after everyone's own camera is placed).
     for (const v of this.views.values()) {
       const p = sim.players.get(v.slot);
-      if (p?.health.state === 'dead') this.spectate(v, sim);
+      if (v.local && p?.health.state === 'dead') this.spectate(v, sim);
     }
     this.syncDummies(sim, alpha, dt);
     this.enemyModels.sync(sim.enemies, alpha, dt);
     this.hostageModels.sync(sim.hostages, alpha);
+    this.vehicleModels.sync(sim.vehicles, alpha, dt);
     this.syncPings(sim);
     this.syncGrenades(sim, alpha);
     this.syncMines(sim, dt);
@@ -393,7 +420,7 @@ export class GameView {
     gl.render(this.scene, camera);
   }
 
-  private syncPlayer(v: PlayerView, p: SimPlayer, alpha: number, dt: number): void {
+  private syncPlayer(v: PlayerView, p: SimPlayer, sim: Sim, alpha: number, dt: number): void {
     const a = p.prev;
     const b = p.motor.state;
     const w = p.weapons;
@@ -408,7 +435,11 @@ export class GameView {
     const downed = p.health.state === 'downed';
     const dead = p.health.state === 'dead';
     const d = p.drone;
-    if (d) {
+    const veh = sim.vehicleOf(p);
+    const seat = veh && p.seat ? veh.def.seats[p.seat.seat]! : null;
+    if (veh && seat) {
+      this.seatCamera(v, veh, seat, b.yaw, b.pitch, p.seat!.zoom, alpha);
+    } else if (d) {
       // Flying the drone: its camera, and the pilot can see their own body at the relay.
       v.camera.position.set(d.prev.x + (d.pos.x - d.prev.x) * alpha, d.prev.y + (d.pos.y - d.prev.y) * alpha, d.prev.z + (d.pos.z - d.prev.z) * alpha);
       v.camera.rotation.set(d.pitch, d.yaw, 0, 'YXZ');
@@ -422,37 +453,85 @@ export class GameView {
 
     // FOV: layout-aware base, narrowed by ADS zoom.
     const base = verticalFov(v.camera.aspect, this.fov);
-    const zoom = d ? 1 : 1 + (w.def.adsZoom - 1) * w.ads;
+    const zoom = d ? 1 : veh && p.seat ? 1 + (veh.gun.weapon.adsZoom - 1) * p.seat.zoom : 1 + (w.def.adsZoom - 1) * w.ads;
     v.vfov = (2 * Math.atan(Math.tan((base * DEG) / 2) / zoom)) / DEG;
     v.camera.fov = v.vfov;
 
-    v.body.position.set(x, y, z);
-    v.body.rotation.y = b.yaw;
-    v.body.visible = !dead;
-    v.character.update(b, dt, eye, pitch, w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1, downed);
+    v.chute.visible = p.motor.chute && !dead;
+    if (veh && seat) {
+      // Inside armor: unseen. Jeep driver: sunk into the seat. Gunners: standing at the gun.
+      const vy = lerpAngle(veh.prevYaw, veh.yaw, alpha);
+      const at = veh.toWorld(seat.at, { x: veh.prevPos.x + (veh.pos.x - veh.prevPos.x) * alpha, y: veh.prevPos.y + (veh.pos.y - veh.prevPos.y) * alpha, z: veh.prevPos.z + (veh.pos.z - veh.prevPos.z) * alpha }, vy);
+      v.body.visible = !dead && (seat.exposed || veh.def.kind === 'jeep');
+      v.body.position.set(at.x, at.y - (seat.exposed ? 0 : 0.6), at.z);
+      v.body.rotation.y = seat.gun ? b.yaw : vy;
+      v.character.update({ ...b, vel: { x: 0, y: 0, z: 0 }, sprinting: false, grounded: true }, dt, eye, seat.gun ? b.pitch : 0, -1, false);
+    } else {
+      v.body.position.set(x, y, z);
+      v.body.rotation.y = b.yaw;
+      v.body.visible = !dead;
+      v.character.update(b, dt, eye, pitch, w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1, downed);
+    }
 
-    v.viewmodel.update(
-      {
-        def: w.def,
-        ads: w.ads,
-        reload: w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1,
-        swap: w.swapLeft > 0 ? 1 - w.swapLeft / w.swapTotal : -1,
-        sprinting: b.sprinting,
-        speed: Math.hypot(b.vel.x, b.vel.z),
-        grounded: b.grounded,
-        lookYaw: angleDelta(yaw, v.lastYaw),
-        lookPitch: pitch - v.lastPitch,
-        hidden: dead || !!d || !!p.hack || (w.def.scope && w.ads > 0.85),
-      },
-      dt,
-    );
+    // Nobody looks through an ally's eyes: skip its first-person gun.
+    if (v.local) {
+      v.viewmodel.update(
+        {
+          def: w.def,
+          ads: w.ads,
+          reload: w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1,
+          swap: w.swapLeft > 0 ? 1 - w.swapLeft / w.swapTotal : -1,
+          sprinting: b.sprinting,
+          speed: Math.hypot(b.vel.x, b.vel.z),
+          grounded: b.grounded,
+          lookYaw: angleDelta(yaw, v.lastYaw),
+          lookPitch: pitch - v.lastPitch,
+          hidden: dead || !!d || !!p.hack || !!p.seat || (w.def.scope && w.ads > 0.85),
+        },
+        dt,
+      );
+    }
     v.lastYaw = yaw;
     v.lastPitch = pitch;
   }
 
+  /**
+   * In a vehicle or on a gun. Drivers get a chase camera behind the vehicle,
+   * looking where they look (aiming the tank's turret); zoom in a tank to see
+   * through its gunsight. Gunners look along the gun from just behind it.
+   */
+  private seatCamera(v: PlayerView, veh: Vehicle, seat: SeatDef, yaw: number, pitch: number, zoom: number, alpha: number): void {
+    const pos = { x: veh.prevPos.x + (veh.pos.x - veh.prevPos.x) * alpha, y: veh.prevPos.y + (veh.pos.y - veh.prevPos.y) * alpha, z: veh.prevPos.z + (veh.pos.z - veh.prevPos.z) * alpha };
+    const vyaw = lerpAngle(veh.prevYaw, veh.yaw, alpha);
+    const sight = seat.exposed || (seat.gun && zoom > 0.5);
+    // Behind the vehicle you see yourself in it; at the gun you don't.
+    if (sight) v.camera.layers.disable(bodyLayer(v.slot));
+    else v.camera.layers.enable(bodyLayer(v.slot));
+    if (sight) {
+      const pivot = veh.toWorld(veh.def.gun.pivot, pos, vyaw);
+      const gy = lerpAngle(veh.prevGunYaw, veh.gunYaw, alpha);
+      const back = seat.exposed ? 0.55 : -0.2;
+      v.camera.position.set(pivot.x + Math.sin(gy) * back, pivot.y + (seat.exposed ? 0.3 : 0.15), pivot.z + Math.cos(gy) * back);
+      v.camera.rotation.set(pitch, yaw, 0, 'YXZ');
+      return;
+    }
+    // Chase: orbit a point above the vehicle, kept above its roof.
+    const tank = veh.def.kind === 'tank';
+    const dist = tank ? 10 : 7.5;
+    const up = tank ? 3.2 : 2.4;
+    const p = Math.min(0.5, Math.max(-0.6, pitch)) - 0.18;
+    const cy = Math.cos(p);
+    const cx = pos.x + Math.sin(yaw) * cy * dist;
+    const cz = pos.z + Math.cos(yaw) * cy * dist;
+    const camY = Math.max(pos.y + up - Math.sin(p) * dist, pos.y + 1.2);
+    v.camera.position.set(cx, camY, cz);
+    v.camera.rotation.set(p, yaw, 0, 'YXZ');
+  }
+
   /** Dead until the next wave: watch over the shoulder of the first teammate still in the fight. */
   private spectate(v: PlayerView, sim: Sim): void {
-    const others = [...sim.players.values()].filter((q) => q.slot !== v.slot && q.health.state !== 'dead');
+    const me = sim.players.get(v.slot);
+    const others = [...sim.players.values()].filter((q) => q.slot !== v.slot && q.health.state !== 'dead' && (!me || q.team === me.team));
     const q = others.find((o) => o.health.state === 'up') ?? others[0];
     const src = q ? this.views.get(q.slot)?.camera : null;
     if (!q || !src) return;
@@ -609,4 +688,28 @@ function angleDelta(a: number, b: number): number {
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
   return d;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  return a + angleDelta(b, a) * t;
+}
+
+/** A striped canopy on four lines, above a falling player's head. */
+function makeChute(color: string): THREE.Group {
+  const g = new THREE.Group();
+  const canopy = new THREE.Mesh(
+    new THREE.SphereGeometry(2.4, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2.6).scale(1, 0.55, 1),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.8, side: THREE.DoubleSide }),
+  );
+  canopy.position.y = 4.2;
+  canopy.castShadow = true;
+  g.add(canopy);
+  const lineMat = new THREE.LineBasicMaterial({ color: 0x222222 });
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    pts.push(new THREE.Vector3(0, 1.5, 0), new THREE.Vector3(Math.cos(a) * 1.8, 4.45, Math.sin(a) * 1.8));
+  }
+  g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+  return g;
 }

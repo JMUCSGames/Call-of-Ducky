@@ -112,9 +112,9 @@ function hacked(id: string): Condition {
 function waves(near: string): Condition {
   let n = 0;
   const act: Action = custom((ctx: MissionCtx) => {
-    const cap = 3 + ctx.sim.players.size;
+    const cap = 3 + ctx.sim.playerCount;
     if (aliveTagged(ctx, 'wave') >= cap) return;
-    const count = Math.min(cap - aliveTagged(ctx, 'wave'), 1 + Math.ceil(ctx.sim.players.size * ctx.sim.difficulty.countMult * 0.6));
+    const count = Math.min(cap - aliveTagged(ctx, 'wave'), 1 + Math.ceil(ctx.sim.playerCount * ctx.sim.difficulty.countMult * 0.6));
     spawnEnemies('wave', riflemen(ctx, 'wave', count, n * 3)).run(ctx, false);
     alertTag('wave', near).run(ctx, false);
     n++;

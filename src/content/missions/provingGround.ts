@@ -197,7 +197,7 @@ export const PROVING_GROUND: MissionDef = {
         id: 'live',
         checkpoint: 'cp_live',
         text: 'Live fire: clear the yard north of the house',
-        start: [spawnEnemies('live', (ctx) => liveFire(ctx.sim.players.size, ctx.sim.difficulty.countMult))],
+        start: [spawnEnemies('live', (ctx) => liveFire(ctx.sim.playerCount, ctx.sim.difficulty.countMult))],
         complete: tagDead('live'),
       },
       {

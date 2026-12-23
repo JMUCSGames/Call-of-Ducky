@@ -14,7 +14,7 @@ import { ENEMY_ID_BASE, type SimEvent } from './events';
 import { Grenades } from './grenades';
 import { PING, Pings } from './pings';
 import { HEALTH, Health } from './player/health';
-import { PlayerMotor, type MotorState, type Vec3 } from './player/motor';
+import { MOVE, PlayerMotor, type MotorState, type Vec3 } from './player/motor';
 import { Dummy, RANGE_DUMMIES, type DummySpec } from './targets';
 import { damageAt, explosionDamage, viewDir } from './weapons/ballistics';
 import { WeaponUser, eyeOf, type WeaponWorld } from './weapons/weaponUser';
@@ -24,9 +24,12 @@ import type { MissionCtx, MissionDef, RoleId } from './mission/types';
 import { inBox } from '../world/levelSpec';
 import { DRONE, MINE, distToRay, launch, stepDrone, type DronePad, type DroneState, type Mine, type Strike } from './drone';
 import { makeTerminal, startHack, stepHack, type Terminal } from './hack';
-import { bulletOffset, rightOf } from './weapons/ballistics';
+import { bulletOffset, rightOf, spreadDir } from './weapons/ballistics';
+import { VEHICLES, vehicleMarker, type VehicleKind } from '../content/vehicles';
+import { Vehicle, wrap } from './vehicle';
+import { BATTLE, Battle } from './battle';
 
-export type SimMode = 'range' | 'arena' | 'mission';
+export type SimMode = 'range' | 'arena' | 'mission' | 'battle';
 
 export interface PlayerStats {
   kills: number;
@@ -65,13 +68,20 @@ export interface SimPlayer {
   drone: DroneState | null;
   /** Hacking this terminal (Uplink): can't move or shoot. */
   hack: string | null;
+  /** A computer-controlled ally filling an empty slot: no role, no viewport, never presses mission buttons. */
+  ai: boolean;
+  /** Battle team (0 or 1). Everyone is on team 0 outside Battle. */
+  team: number;
+  /** In a vehicle or on a mounted gun: which, which seat, and the gun's zoom (0..1). */
+  seat: { vehicle: number; seat: number; zoom: number; idle: number } | null;
 }
 
 type HitRef =
   | { kind: 'dummy'; dummy: Dummy; head: boolean }
   | { kind: 'enemy'; enemy: Enemy; head: boolean }
   | { kind: 'player'; slot: number }
-  | { kind: 'hostage'; hostage: Hostage };
+  | { kind: 'hostage'; hostage: Hostage }
+  | { kind: 'vehicle'; vehicle: Vehicle };
 
 /** Something players can damage, for health bars and hit events. */
 interface Damageable {
@@ -103,6 +113,15 @@ const CRATE_RANGE = 1.8;
 const HEARING_RANGE = 40;
 /** Corpses stay this long before the body is removed. */
 const CORPSE_TIME = 6;
+/** AI allies' bullets do this fraction of the damage, so humans stay the ones carrying the fight. */
+export const ALLY_DAMAGE = 0.6;
+/** In Battle, AI soldiers' damage by difficulty (they fight humans and each other). */
+export const BOT_DAMAGE = { recruit: 0.5, veteran: 0.7, hardmode: 0.9 } as const;
+/** Getting run over: damage per m/s of the vehicle's speed, above this speed. */
+const RAM_DAMAGE = 7;
+const RAM_SPEED = 3;
+/** A vehicle blowing up: blast around it. */
+const WRECK_BLAST = { radius: 6, inner: 2, max: 120 } as const;
 /** Enemy rounds lose some punch at long range. */
 const ENEMY_FALLOFF_START = 35;
 
@@ -126,6 +145,9 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   readonly arena: Arena | null;
   readonly run: MissionRun | null;
   readonly hostages: Hostage[] = [];
+  /** Vehicles and mounted guns, by id (index). Placed from the level's `jeep_*`, `tank_*`, `mg_*`, `at_*` markers. */
+  readonly vehicles: Vehicle[] = [];
+  readonly battle: Battle | null;
   /** Events from the last step. */
   readonly events: SimEvent[] = [];
   targets: AiTarget[] = [];
@@ -183,8 +205,13 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     }
     this.squad = new SquadCoordinator(this.difficulty.shooters + 1, this.difficulty.grenadeCooldown);
     this.arena = this.mode === 'arena' ? new Arena() : null;
+    this.battle = this.mode === 'battle' ? new Battle() : null;
     this.run = opts.mission ? new MissionRun(opts.mission.def, opts.mission.roles, opts.mission.startAt ?? 0) : null;
     (opts.dummies ?? []).forEach((spec) => this.addDummy(spec));
+    for (const [name, m] of Object.entries(this.level?.markers ?? {})) {
+      const v = vehicleMarker(name);
+      if (v) this.addVehicle(v.kind, m.pos, m.yaw, v.team);
+    }
     const sim = this;
     this.ctx = {
       sim,
@@ -201,8 +228,9 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         const pos = p.motor.state.pos;
         return inBox(b, { x: pos.x, y: pos.y + 0.9, z: pos.z });
       },
-      pressed: (p, act) => (p.pressedActs & act) !== 0,
-      held: (p, act) => (p.cmdActions & act) !== 0,
+      // Allies hold Interact to revive; that must never count as a breach, valve or hostage press.
+      pressed: (p, act) => !p.ai && (p.pressedActs & act) !== 0,
+      held: (p, act) => !p.ai && (p.cmdActions & act) !== 0,
       marker: (name) => {
         const m = sim.level?.markers[name];
         if (!m) throw new Error(`Mission marker missing: ${name}`);
@@ -416,8 +444,11 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     return this.navMesh;
   }
 
+  /** Human players (AI allies don't scale enemy counts or unlock 3–4P objectives). */
   get playerCount(): number {
-    return this.players.size;
+    let n = 0;
+    for (const p of this.players.values()) if (!p.ai) n++;
+    return n;
   }
 
   dispose(): void {
@@ -433,11 +464,12 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     return d;
   }
 
-  addPlayer(slot: number, spawn: Vec3, yaw = 0, loadout?: Loadout): SimPlayer {
+  addPlayer(slot: number, spawn: Vec3, yaw = 0, loadout?: Loadout, ai = false, team = 0): SimPlayer {
     this.removePlayer(slot);
     const motor = new PlayerMotor(this.world, spawn, yaw);
-    const weapons = new WeaponUser(slot, loadout ?? this.roleLoadout(slot) ?? DEFAULT_LOADOUTS[slot % DEFAULT_LOADOUTS.length]!);
-    weapons.infiniteReserve = this.infiniteReserve;
+    const weapons = new WeaponUser(slot, loadout ?? (ai ? undefined : this.roleLoadout(slot)) ?? DEFAULT_LOADOUTS[slot % DEFAULT_LOADOUTS.length]!);
+    // Allies never need to find the ammo crate.
+    weapons.infiniteReserve = this.infiniteReserve || ai;
     const p: SimPlayer = {
       slot,
       motor,
@@ -455,15 +487,65 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       cmdActions: 0,
       drone: null,
       hack: null,
+      ai,
+      team,
+      seat: null,
     };
     this.players.set(slot, p);
     this.hitRefs.set(motor.collider.handle, { kind: 'player', slot });
     return p;
   }
 
+  /**
+   * Battle: put a player in the air above their team's start (`team_a` / `team_b`
+   * marker), `index` around the ring, parachute open.
+   */
+  addBattlePlayer(slot: number, team: number, index: number, ai: boolean): SimPlayer {
+    const m = this.level?.markers[team === 0 ? 'team_a' : 'team_b'];
+    const base = m?.pos ?? { x: team === 0 ? -10 : 10, y: 0, z: 0 };
+    const yaw = m?.yaw ?? 0;
+    const a = yaw + (index / BATTLE.teamSize) * Math.PI * 2 + 0.4;
+    const r = BATTLE.dropSpread;
+    const at = { x: base.x + Math.cos(a) * r, y: base.y + BATTLE.dropHeight + index * 1.5, z: base.z + Math.sin(a) * r };
+    const p = this.addPlayer(slot, at, yaw, undefined, ai, team);
+    p.motor.chute = true;
+    p.spawn = { ...base };
+    return p;
+  }
+
+  /** Opposing teams (Battle). Outside Battle everyone is on team 0. */
+  hostile(a: SimPlayer, b: SimPlayer): boolean {
+    return a.team !== b.team;
+  }
+
+  addVehicle(kind: VehicleKind, pos: Vec3, yaw: number, team = -1): Vehicle {
+    const v = new Vehicle(this.vehicles.length, VEHICLES[kind], this.world, { ...pos }, yaw, team, (c) => this.solid(c));
+    this.vehicles.push(v);
+    this.hitRefs.set(v.collider.handle, { kind: 'vehicle', vehicle: v });
+    return v;
+  }
+
+  /** What vehicles bump into: the level and each other, not people (they get pushed aside or run over). */
+  private solid(c: RAPIER.Collider): boolean {
+    const r = this.hitRefs.get(c.handle);
+    return !r || r.kind === 'vehicle';
+  }
+
+  /** The vehicle a player is in, if any. */
+  vehicleOf(p: SimPlayer): Vehicle | null {
+    return p.seat ? (this.vehicles[p.seat.vehicle] ?? null) : null;
+  }
+
+  /** Sitting inside armor: can't be shot or blasted directly (the vehicle takes it). */
+  protectedInVehicle(p: SimPlayer): boolean {
+    const v = this.vehicleOf(p);
+    return !!v && !v.def.seats[p.seat!.seat]!.exposed;
+  }
+
   removePlayer(slot: number): void {
     const p = this.players.get(slot);
     if (!p) return;
+    if (p.seat) this.leaveVehicle(p);
     this.hitRefs.delete(p.motor.collider.handle);
     p.motor.dispose();
     this.players.delete(slot);
@@ -503,6 +585,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       this.stepPlayer(p, cmd, dt);
       p.prevCmd = cmd;
     }
+    this.stepVehicles(dt);
 
     this.refreshTargets();
     for (const e of this.enemies) e.step(dt, this);
@@ -519,8 +602,12 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         p.prompt = typeof pr === 'string' ? pr : (pr?.text ?? null);
         p.promptProgress = pr && typeof pr !== 'string' ? pr.progress : -1;
         if (!p.prompt && p.health.state === 'up') p.prompt = this.devicePrompt(p);
+        if (!p.prompt && p.health.state === 'up') p.prompt = this.vehiclePrompt(p);
       }
+    } else if (this.vehicles.length > 0) {
+      for (const p of this.players.values()) p.prompt = p.health.state === 'up' ? this.vehiclePrompt(p) : null;
     }
+    this.battle?.step(dt, [...this.players.values()].map((p) => ({ team: p.team, state: p.health.state })));
     this.stepStrikes(dt);
     this.stepMines();
     this.stepWind(dt);
@@ -547,8 +634,13 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     this.world.step();
     this.grenades.syncPositions();
 
-    // Everyone down or dead at once: mission failed.
-    if (this.players.size > 0 && [...this.players.values()].every((p) => p.health.state !== 'up')) {
+    // Everyone down or dead at once: mission failed. In a mission, so is every
+    // human bleeding out while allies are still standing (they can't do the objectives).
+    const all = [...this.players.values()];
+    const humans = all.filter((p) => !p.ai);
+    const nobodyUp = all.length > 0 && all.every((p) => p.health.state !== 'up');
+    const humansGone = !!this.run && humans.length > 0 && humans.every((p) => p.health.state === 'dead');
+    if (nobodyUp || humansGone) {
       this.arena?.fail(this);
       if (this.run && this.run.phase === 'running') this.run.fail(this.ctx, 'Everyone went down');
     }
@@ -568,6 +660,11 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     if (h.state !== 'up') {
       if (p.drone) this.landDrone(p);
       if (p.hack) this.stopHack(p);
+      if (p.seat) this.leaveVehicle(p);
+    }
+    if (p.seat) {
+      this.stepSeated(p, cmd, dt);
+      return;
     }
     if (p.drone || p.hack) {
       // Flying or hacking: the body stays put and the guns stay down.
@@ -585,7 +682,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       c = { ...c, actions: c.actions & ~(Act.Jump | Act.Crouch | Act.Sprint | Act.SprintHold | Act.Swap | Act.Melee | Act.Lethal | Act.Tactical | Act.Interact) };
     }
     const using = h.state === 'up' && this.updateInteract(p, cmd, dt);
-    if (h.state === 'up' && !p.interact && pressed(cmd, p.prevCmd, Act.Interact) && this.startDevice(p)) return;
+    if (h.state === 'up' && !p.interact && pressed(cmd, p.prevCmd, Act.Interact) && (this.startDevice(p) || this.board(p))) return;
     // X is "use" while something is in reach; tapping it doesn't also reload.
     if (p.interact || p.prompt) c = { ...c, actions: c.actions & ~Act.Reload };
     if (using) c = { ...c, moveX: 0, moveY: 0, actions: c.actions & ~(Act.Fire | Act.Ads | Act.Lethal | Act.Melee | Act.Swap) };
@@ -601,7 +698,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     let pitchDelta = c.pitchDelta * adsLook;
 
     const eyeBefore = eyeOf(m);
-    const targets = assist ? this.assistTargets() : [];
+    const targets = assist ? this.assistTargets(p) : [];
     const hit = assist ? findAssistTarget(eyeBefore, m.yaw, m.pitch, targets, w.ads, (t) => this.clear(eyeBefore, t.center), assistBubble(level)) : null;
     if (hit) {
       const f = frictionScale(hit, w.ads, level);
@@ -636,6 +733,273 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
     w.step(c, p.prevCmd, dt, m, this);
     if (pressed(cmd, p.prevCmd, Act.Ping)) this.ping(p);
+  }
+
+  // ---------------------------------------------------------------- vehicles
+
+  /** The vehicle (and free seat) a player standing here can get into, nearest first. */
+  boardable(p: SimPlayer): { vehicle: Vehicle; seat: number } | null {
+    let best: { vehicle: Vehicle; seat: number } | null = null;
+    let bestD = Infinity;
+    const pos = p.motor.state.pos;
+    for (const v of this.vehicles) {
+      if (v.destroyed) continue;
+      const seat = v.seats.indexOf(-1);
+      if (seat < 0) continue;
+      const l = v.toLocal(pos);
+      const b = v.def.box;
+      const dx = Math.max(0, Math.abs(l.x - b.at.x) - b.half.x);
+      const dz = Math.max(0, Math.abs(l.z - b.at.z) - b.half.z);
+      const d = Math.hypot(dx, dz);
+      if (d > v.def.boardRange || l.y < -1.5 || l.y > 2.5) continue;
+      if (d < bestD) {
+        bestD = d;
+        best = { vehicle: v, seat };
+      }
+    }
+    return best;
+  }
+
+  /** Press Interact next to a vehicle or mounted gun: get in. */
+  private board(p: SimPlayer): boolean {
+    const b = this.boardable(p);
+    if (!b) return false;
+    this.enterSeat(p, b.vehicle, b.seat);
+    return true;
+  }
+
+  enterSeat(p: SimPlayer, v: Vehicle, seat: number): void {
+    if (p.seat) this.leaveVehicle(p);
+    v.seats[seat] = p.slot;
+    p.seat = { vehicle: v.id, seat, zoom: 0, idle: 0 };
+    const s = v.def.seats[seat]!;
+    if (!s.exposed) p.motor.setEnabled(false);
+    p.motor.setCrouch(false);
+    p.interact = null;
+    p.snap = null;
+    const m = p.motor.state;
+    m.yaw = s.gun ? v.gunYaw : v.yaw;
+    m.pitch = s.gun ? v.gunPitch : -0.12;
+    m.vel.x = m.vel.y = m.vel.z = 0;
+    this.placeOccupant(p, v);
+    copyState(m, p.prev);
+    this.emit({ type: 'vehicle', slot: p.slot, vehicle: v.id, on: true });
+  }
+
+  /** Get out beside the vehicle (driver's side first), or wherever there's room. */
+  leaveVehicle(p: SimPlayer): void {
+    const v = this.vehicleOf(p);
+    if (!v || !p.seat) return;
+    const i = p.seat.seat;
+    v.seats[i] = -1;
+    if (v.def.seats[i]!.drives) v.input.throttle = v.input.steer = 0;
+    p.seat = null;
+    const b = v.def.box;
+    const sz = v.def.seats[i]!.at.z;
+    const spots = [
+      { x: b.at.x - b.half.x - 0.8, y: 0, z: sz },
+      { x: b.at.x + b.half.x + 0.8, y: 0, z: sz },
+      { x: 0, y: 0, z: b.at.z + b.half.z + 1 },
+      { x: 0, y: 0, z: b.at.z - b.half.z - 1 },
+    ];
+    // Emplacements: step back off the gun.
+    if (!v.def.mobile) spots.unshift({ x: 0, y: 0, z: 0.6 });
+    let at = v.toWorld(spots[0]!);
+    for (const s of spots) {
+      const w = v.toWorld(s);
+      const snapped = this.navMesh?.closest(w, { x: 0.6, y: 2, z: 0.6 });
+      if (!this.navMesh || snapped) {
+        at = snapped ?? w;
+        break;
+      }
+    }
+    if (p.health.state !== 'dead') p.motor.setEnabled(true);
+    p.motor.teleport({ x: at.x, y: at.y + 0.05, z: at.z });
+    p.motor.state.pitch = 0;
+    copyState(p.motor.state, p.prev);
+    this.emit({ type: 'vehicle', slot: p.slot, vehicle: v.id, on: false });
+  }
+
+  /** Swap (Y) moves to the next free seat (jeep: driver ⇄ gunner). */
+  private switchSeat(p: SimPlayer): boolean {
+    const v = this.vehicleOf(p)!;
+    const n = v.seats.length;
+    for (let k = 1; k < n; k++) {
+      const j = (p.seat!.seat + k) % n;
+      if (v.seats[j]! >= 0) continue;
+      v.seats[p.seat!.seat] = -1;
+      if (v.def.seats[p.seat!.seat]!.drives) v.input.throttle = v.input.steer = 0;
+      p.seat = null;
+      this.enterSeat(p, v, j);
+      return true;
+    }
+    return false;
+  }
+
+  /** Driving and/or aiming the gun: look turns the gun (or the chase camera), the left stick drives. */
+  private stepSeated(p: SimPlayer, cmd: PlayerCommand, dt: number): void {
+    const v = this.vehicleOf(p)!;
+    const seat = v.def.seats[p.seat!.seat]!;
+    const m = p.motor.state;
+    p.interact = null;
+    p.weapons.step({ ...EMPTY_COMMAND }, { ...EMPTY_COMMAND }, dt, m, this);
+    if (pressed(cmd, p.prevCmd, Act.Interact)) {
+      this.leaveVehicle(p);
+      return;
+    }
+    if (pressed(cmd, p.prevCmd, Act.Swap) && this.switchSeat(p)) return;
+
+    const zoomWanted = seat.gun && has(cmd, Act.Ads) ? 1 : 0;
+    p.seat!.zoom += Math.max(-dt / 0.18, Math.min(dt / 0.18, zoomWanted - p.seat!.zoom));
+    const look = 1 - 0.45 * p.seat!.zoom;
+    m.yaw = wrap(m.yaw + cmd.yawDelta * look);
+    m.pitch = Math.max(-1.2, Math.min(1.2, m.pitch + cmd.pitchDelta * look));
+    m.vel.x = m.vel.y = m.vel.z = 0;
+
+    if (seat.drives) {
+      v.input.throttle = cmd.moveY;
+      v.input.steer = cmd.moveX;
+      if (!seat.gun) {
+        // Jeep driver: the chase camera drifts back behind the jeep when you stop looking around.
+        const looking = Math.abs(cmd.yawDelta) > 1e-4 || Math.abs(cmd.pitchDelta) > 1e-4;
+        p.seat!.idle = looking ? 0 : p.seat!.idle + dt;
+        if (p.seat!.idle > 1) {
+          m.yaw = wrap(m.yaw + Math.max(-3 * dt, Math.min(3 * dt, wrap(v.yaw - m.yaw))));
+          m.pitch += (-0.15 - m.pitch) * Math.min(1, 3 * dt);
+        }
+        return;
+      }
+    }
+    if (!seat.gun) return;
+    if (v.def.gun.arc !== null || !seat.drives) {
+      // First person on the gun: your view is the gun.
+      const c = v.clampAim(m.yaw, m.pitch);
+      m.yaw = c.yaw;
+      m.pitch = c.pitch;
+    }
+    v.aimYaw = m.yaw;
+    v.aimPitch = m.pitch;
+    if (has(cmd, Act.Fire) && v.ready && !(v.gun.blast && !pressed(cmd, p.prevCmd, Act.Fire))) this.fireMounted(p, v);
+    else if (pressed(cmd, p.prevCmd, Act.Fire) && !v.ready) this.emit({ type: 'dryFire', slot: p.slot });
+  }
+
+  /** One shot from a mounted gun: bullets for the MG, an explosive round for the cannon and launcher. */
+  private fireMounted(p: SimPlayer, v: Vehicle): void {
+    const g = v.gun;
+    const w = g.weapon;
+    const { origin, dir } = v.muzzle();
+    const moving = Math.abs(v.speed) > 0.5 ? 0.8 : 0;
+    const spread = w.hipSpread + (w.adsSpread - w.hipSpread) * p.seat!.zoom + moving;
+    const aim = spreadDir(Math.atan2(-dir.x, -dir.z), Math.asin(Math.max(-1, Math.min(1, dir.y))), spread, this.rng);
+    const n = v.shots++;
+    v.fired();
+    if (!g.blast) {
+      this.fireRays(p.slot, w, origin, [aim], n % 3 === 0, v.body);
+      return;
+    }
+    // Explosive round: drops a little over distance, bursts where it lands.
+    const d = this.ballisticDir(w.velocity!, w.range, origin, aim, v.body);
+    const hit = this.world.castRayAndGetNormal(new RAPIER.Ray(origin, d), w.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, v.body);
+    const dist = hit ? hit.timeOfImpact : w.range;
+    const end = { x: origin.x + d.x * dist, y: origin.y + d.y * dist, z: origin.z + d.z * dist };
+    p.stats.shots++;
+    this.makeNoise(p.slot, origin);
+    this.emit({ type: 'shot', slot: p.slot, weapon: w.id, origin, end, hitNormal: hit ? { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z } : null, tracer: true, surface: hit ? 'world' : null });
+    if (!hit) return;
+    const ref = this.hitRefs.get(hit.collider.handle);
+    if (ref?.kind === 'vehicle' && this.canHurtVehicle(p, ref.vehicle)) {
+      this.damageVehicle(ref.vehicle, g.blast.direct * ref.vehicle.def.blastMult, p.slot);
+      this.emit({ type: 'hit', slot: p.slot, head: false, kill: ref.vehicle.destroyed, damage: g.blast.direct, friendly: false });
+    }
+    // Burst just in front of the surface so walls don't swallow the blast.
+    const at = { x: end.x - d.x * 0.3, y: end.y - d.y * 0.3, z: end.z - d.z * 0.3 };
+    this.explode(p.slot, at, g.blast.radius, g.blast.inner, g.blast.max);
+  }
+
+  /** Drive every vehicle, carry its occupants along, and push (or run over) anyone in the way. */
+  private stepVehicles(dt: number): void {
+    for (const v of this.vehicles) {
+      v.step(dt);
+      for (let i = 0; i < v.seats.length; i++) {
+        const p = this.players.get(v.seats[i]!);
+        if (p) this.placeOccupant(p, v);
+      }
+      if (v.def.mobile && !v.destroyed) this.shove(v);
+    }
+  }
+
+  private placeOccupant(p: SimPlayer, v: Vehicle): void {
+    const at = v.toWorld(v.def.seats[p.seat!.seat]!.at);
+    const m = p.motor.state;
+    m.pos.x = at.x;
+    m.pos.y = at.y;
+    m.pos.z = at.z;
+    m.grounded = true;
+    m.sprinting = false;
+    p.motor.body.setNextKinematicTranslation(at);
+  }
+
+  /** People overlapping a moving vehicle are pushed clear; hit fast enough, they get hurt. */
+  private shove(v: Vehicle): void {
+    const b = v.def.box;
+    const driver = this.players.get(v.driver);
+    for (const q of this.players.values()) {
+      if (q.seat || q.health.state === 'dead') continue;
+      const l = v.toLocal(q.motor.state.pos);
+      const lx = l.x - b.at.x;
+      const lz = l.z - b.at.z;
+      const ex = b.half.x + MOVE.radius;
+      const ez = b.half.z + MOVE.radius;
+      if (Math.abs(lx) >= ex || Math.abs(lz) >= ez || l.y < -1 || l.y > b.at.y + b.half.y) continue;
+      const fast = Math.abs(v.speed) > RAM_SPEED;
+      if (fast && driver && (this.hostile(driver, q) || this.friendlyFire)) this.damagePlayer(q, Math.abs(v.speed) * RAM_DAMAGE, v.pos, driver.slot);
+      // Out the nearest side.
+      const out = Math.abs(lx) / ex > Math.abs(lz) / ez ? { x: b.at.x + Math.sign(lx || 1) * (ex + 0.05), y: 0, z: l.z } : { x: l.x, y: 0, z: b.at.z + Math.sign(lz || 1) * (ez + 0.05) };
+      const w = v.toWorld(out);
+      q.motor.teleport({ x: w.x, y: q.motor.state.pos.y, z: w.z });
+    }
+  }
+
+  /** Whose vehicle is it right now: its occupants' team, or nobody's when empty. */
+  vehicleTeam(v: Vehicle): number {
+    for (const s of v.seats) {
+      const p = this.players.get(s);
+      if (p) return p.team;
+    }
+    return -1;
+  }
+
+  /** Empty vehicles take damage from anyone; manned ones from the other team (or anyone with friendly fire). */
+  private canHurtVehicle(shooter: SimPlayer | undefined, v: Vehicle): boolean {
+    if (!shooter) return true;
+    const team = this.vehicleTeam(v);
+    return team < 0 || team !== shooter.team || this.friendlyFire;
+  }
+
+  private damageVehicle(v: Vehicle, amount: number, by: number): void {
+    if (v.damage(amount, by)) this.destroyVehicle(v);
+  }
+
+  /** Everyone inside is thrown out, then it blows up around them. */
+  private destroyVehicle(v: Vehicle): void {
+    for (const s of [...v.seats]) {
+      const p = this.players.get(s);
+      if (p) this.leaveVehicle(p);
+    }
+    const center = v.toWorld(v.def.box.at);
+    this.emit({ type: 'vehicleDestroyed', id: v.id, pos: { ...center } });
+    this.explode(v.lastHitBy, center, WRECK_BLAST.radius, WRECK_BLAST.inner, WRECK_BLAST.max);
+  }
+
+  /** HUD hint: get in (on foot, next to one) or how to get out and switch seats. */
+  private vehiclePrompt(p: SimPlayer): string | null {
+    const v = this.vehicleOf(p);
+    if (v) {
+      const other = v.seats.length > 1 && v.seats.some((s) => s < 0) ? ' · {swap} switch seat' : '';
+      return `{interact} get out${other}`;
+    }
+    const b = this.boardable(p);
+    return b ? `Press {interact} to ${b.vehicle.def.seats[b.seat]!.label}` : null;
   }
 
   /** Press Interact at a drone pad or a terminal: launch / start hacking. */
@@ -779,7 +1143,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     let found: { kind: 'revive' | 'ammo'; target: number } | null = null;
     let best: number = HEALTH.reviveRange;
     for (const q of this.players.values()) {
-      if (q === p || q.health.state !== 'downed') continue;
+      if (q === p || q.health.state !== 'downed' || this.hostile(p, q)) continue;
       if (q.health.reviver >= 0 && q.health.reviver !== p.slot) continue;
       const d = Math.hypot(q.motor.state.pos.x - pos.x, q.motor.state.pos.z - pos.z);
       if (d < best && Math.abs(q.motor.state.pos.y - pos.y) < 1.5) {
@@ -876,20 +1240,23 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     if (added) this.emit({ type: 'ping', slot: p.slot, kind: added.kind, pos: { ...added.pos } });
   }
 
-  private damagePlayer(p: SimPlayer, amount: number, from: Vec3, source: number): void {
+  /** Hurt a player. `source` is the player who did it (-1 = an enemy or the world). */
+  private damagePlayer(p: SimPlayer, amount: number, from: Vec3, source: number): 'hurt' | 'downed' | 'died' | 'none' {
     p.health.bleedOut = this.bleedOutTime();
     const r = p.health.damage(amount);
-    if (r === 'none') return;
-    if (source >= 0) {
-      const s = this.players.get(source);
-      if (s) s.stats.friendlyHits++;
-    }
-    this.emit({ type: 'playerHit', slot: p.slot, amount, from: { ...from }, friendly: source >= 0 });
+    if (r === 'none') return r;
+    const s = source >= 0 ? this.players.get(source) : undefined;
+    const friendly = !!s && !this.hostile(s, p);
+    if (s && friendly) s.stats.friendlyHits++;
+    // Battle: putting an opponent down counts as a kill.
+    if (s && !friendly && r === 'downed') s.stats.kills++;
+    this.emit({ type: 'playerHit', slot: p.slot, amount, from: { ...from }, friendly });
     if (r === 'downed') {
       this.goDown(p);
     } else if (r === 'died') {
       this.onDied(p);
     }
+    return r;
   }
 
   private goDown(p: SimPlayer): void {
@@ -912,7 +1279,14 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
   /** Shortens slightly per player beyond two: more people to come and help (PLAN.md §6). */
   private bleedOutTime(): number {
-    return Math.max(8, this.difficulty.bleedOut - 2 * Math.max(0, this.players.size - 2));
+    // Battle: a fixed, shorter clock (teams are full, and the other side is trying to finish you).
+    if (this.battle) return Math.max(8, this.difficulty.bleedOut * 0.6);
+    return Math.max(8, this.difficulty.bleedOut - 2 * Math.max(0, this.playerCount - 2));
+  }
+
+  /** How hard AI-controlled players hit (allies are weaker so humans carry the fight). */
+  private get aiDamage(): number {
+    return this.battle ? BOT_DAMAGE[this.difficulty.id] : ALLY_DAMAGE;
   }
 
   private refreshTargets(): void {
@@ -933,9 +1307,13 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     }
   }
 
-  private assistTargets(): AssistTarget[] {
+  private assistTargets(p: SimPlayer): AssistTarget[] {
     const out: AssistTarget[] = this.dummies.filter((d) => d.alive).map((d) => ({ center: d.chest }));
     for (const e of this.enemies) if (e.alive) out.push({ center: e.chest });
+    for (const t of this.targets) {
+      const q = this.players.get(t.slot);
+      if (q && this.hostile(p, q) && !this.protectedInVehicle(q)) out.push({ center: t.chest });
+    }
     return out;
   }
 
@@ -1022,9 +1400,19 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     return true;
   }
 
+  /** Move an AI ally that fell too far behind (or got stuck) next to its leader. */
+  regroup(p: SimPlayer, near: Vec3): boolean {
+    const at = this.navMesh?.closest(near, { x: 2, y: 2, z: 2 });
+    if (!at) return false;
+    p.motor.teleport({ x: at.x, y: at.y + 0.05, z: at.z });
+    copyState(p.motor.state, p.prev);
+    return true;
+  }
+
   /** Bring players who bled out back next to a teammate who is up (missions: on each objective). */
   respawnDead(): void {
-    const up = [...this.players.values()].find((q) => q.health.state === 'up');
+    const ups = [...this.players.values()].filter((q) => q.health.state === 'up');
+    const up = ups.find((q) => !q.ai) ?? ups[0];
     if (!up) return;
     for (const p of this.players.values()) {
       if (p.health.state !== 'dead') continue;
@@ -1063,7 +1451,13 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   }
 
   fireShot(slot: number, def: WeaponDef, origin: Vec3, dirs: Vec3[], tracer: boolean): void {
+    this.fireRays(slot, def, origin, dirs, tracer);
+  }
+
+  /** Hitscan shots from `origin`. `exclude`: the body the shots start inside (the shooter's, or their vehicle's). */
+  private fireRays(slot: number, def: WeaponDef, origin: Vec3, dirs: Vec3[], tracer: boolean, exclude?: RAPIER.RigidBody): void {
     const shooter = this.players.get(slot);
+    const own = exclude ?? shooter?.motor.body;
     let damage = 0;
     let head = false;
     let kill = false;
@@ -1074,9 +1468,9 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     this.makeNoise(slot, origin);
 
     dirs.forEach((aim, i) => {
-      const dir = def.velocity ? this.ballisticDir(def.velocity, def.range, origin, aim, shooter?.motor.body) : aim;
+      const dir = def.velocity ? this.ballisticDir(def.velocity, def.range, origin, aim, own) : aim;
       const ray = new RAPIER.Ray(origin, dir);
-      const hit = this.world.castRayAndGetNormal(ray, def.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, shooter?.motor.body);
+      const hit = this.world.castRayAndGetNormal(ray, def.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, own);
       const dist = hit ? hit.timeOfImpact : def.range;
       const end = { x: origin.x + dir.x * dist, y: origin.y + dir.y * dist, z: origin.z + dir.z * dist };
       const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
@@ -1104,13 +1498,30 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         this.damageHostage(ref.hostage, damageAt(dist, def), slot);
         return;
       }
-      const headHit = ref.kind !== 'player' && ref.head;
-      const dmg = damageAt(dist, def) * (headHit ? def.headMultiplier : 1);
+      const headHit = (ref.kind === 'dummy' || ref.kind === 'enemy') && ref.head;
+      const dmg = damageAt(dist, def) * (headHit ? def.headMultiplier : 1) * (shooter?.ai ? this.aiDamage : 1);
       if (ref.kind === 'player') {
-        friendly = true;
         any = true;
         const target = this.players.get(ref.slot);
-        if (this.friendlyFire && target) this.damagePlayer(target, dmg, origin, slot);
+        if (!target) return;
+        if (shooter && this.hostile(shooter, target)) {
+          // Battle: the other team.
+          damage += dmg;
+          kill ||= this.damagePlayer(target, dmg, origin, slot) === 'downed';
+          return;
+        }
+        friendly = true;
+        if (this.friendlyFire) this.damagePlayer(target, dmg, origin, slot);
+        return;
+      }
+      if (ref.kind === 'vehicle') {
+        const v = ref.vehicle;
+        const vd = dmg * v.def.bulletMult;
+        if (vd <= 0 || v.destroyed || !this.canHurtVehicle(shooter, v)) return;
+        any = true;
+        damage += vd;
+        this.damageVehicle(v, vd, slot);
+        kill ||= v.destroyed;
         return;
       }
       any = true;
@@ -1203,7 +1614,14 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     const shooter = this.players.get(slot);
     const hit = this.world.castRay(new RAPIER.Ray(origin, dir), MELEE.range, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, shooter?.motor.body);
     const ref = hit ? this.hitRefs.get(hit.collider.handle) : undefined;
-    if (!ref || ref.kind === 'player' || ref.kind === 'hostage') return !!hit;
+    if (ref?.kind === 'player') {
+      const target = this.players.get(ref.slot);
+      if (!shooter || !target || !this.hostile(shooter, target)) return true;
+      const r = this.damagePlayer(target, MELEE.damage, origin, slot);
+      this.emit({ type: 'hit', slot, head: false, kill: r === 'downed', damage: MELEE.damage, friendly: false });
+      return true;
+    }
+    if (!ref || ref.kind === 'hostage' || ref.kind === 'vehicle') return !!hit;
     const { target, killed } = this.damageTarget(ref, MELEE.damage, slot, origin);
     this.emitDamage(slot, target, MELEE.damage, false, killed);
     this.emit({ type: 'hit', slot, head: false, kill: killed, damage: MELEE.damage, friendly: false });
@@ -1257,13 +1675,27 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         this.emitDamage(owner, target, dmg, false, killed);
       }
     }
-    if (owner < 0 || this.friendlyFire) {
-      for (const p of this.players.values()) {
-        if (p.health.state === 'dead') continue;
-        const s = p.motor.state;
-        const dmg = blast({ x: s.pos.x, y: s.pos.y + Math.min(1.1, s.eyeHeight - 0.4), z: s.pos.z });
-        if (dmg > 0) this.damagePlayer(p, dmg * (owner < 0 ? this.difficulty.damageMult : 1), pos, owner);
+    // Players: enemy blasts hurt everyone; a player's blast hurts the other team, and their own only with friendly fire.
+    const ownerP = owner >= 0 ? this.players.get(owner) : undefined;
+    for (const p of this.players.values()) {
+      if (p.health.state === 'dead' || this.protectedInVehicle(p)) continue;
+      const hostileBlast = owner < 0 || (ownerP !== undefined && this.hostile(ownerP, p));
+      if (!hostileBlast && !this.friendlyFire) continue;
+      const s = p.motor.state;
+      const dmg = blast({ x: s.pos.x, y: s.pos.y + Math.min(1.1, s.eyeHeight - 0.4), z: s.pos.z });
+      if (dmg <= 0) continue;
+      const r = this.damagePlayer(p, dmg * (owner < 0 ? this.difficulty.damageMult : ownerP?.ai ? this.aiDamage : 1), pos, owner);
+      if (ownerP && this.hostile(ownerP, p)) {
+        damage += dmg;
+        if (r === 'downed') kills++;
       }
+    }
+    for (const v of this.vehicles) {
+      if (v.destroyed || !Number.isFinite(v.health) || !this.canHurtVehicle(ownerP, v)) continue;
+      const dmg = blast(v.toWorld(v.def.box.at)) * v.def.blastMult;
+      if (dmg <= 0) continue;
+      this.damageVehicle(v, dmg, owner);
+      if (ownerP) damage += dmg;
     }
     for (const h of this.hostages) {
       if (!h.alive) continue;

@@ -3,9 +3,9 @@ import type { WeaponId } from './weapons';
 /**
  * Cosmetic themes. The sim never reads these: a theme only changes how the game
  * looks, sounds and words things, so missions play the same in every theme.
- * The classic military look stays the default; the others are for younger players.
+ * Toy Soldiers is the default; Classic keeps the original military look.
  */
-export type ThemeId = 'classic' | 'toy' | 'paint' | 'potty';
+export type ThemeId = 'classic' | 'toy' | 'paint' | 'bricks' | 'potty';
 
 /** Level colors by block kind (the keys of levelSpec's PALETTE). */
 export interface ThemePalette {
@@ -28,8 +28,8 @@ export interface ThemePalette {
 /** Procedural textures (render/textures.ts), mapped in world space. */
 export type TextureKind = 'bathFloor' | 'subwayTile' | 'cast' | 'ground' | 'wood' | 'studs' | 'blocks' | 'turf' | 'arena';
 
-/** How a character is built: `toy` = one plastic color plus a little stand. */
-export type FigureStyle = 'soldier' | 'toy' | 'paint';
+/** How a character is built: `toy` = one plastic color plus a little stand, `brick` = a blocky building-brick figure. */
+export type FigureStyle = 'soldier' | 'toy' | 'paint' | 'brick';
 
 export interface EnemyLook {
   body: number;
@@ -78,9 +78,9 @@ export interface ThemeDef {
   };
   blast: { fire: number | 'rainbow'; smoke: number; splats: boolean };
   /** Viewmodel colors (null = each weapon's own) and an extra bit on top. */
-  gun: { color: number | 'player' | null; accent: number | 'player' | null; extra: 'hopper' | 'plunger' | null };
+  gun: { color: number | 'player' | null; accent: number | 'player' | null; extra: 'hopper' | 'plunger' | 'studs' | null };
   grenade: number;
-  sound: 'gun' | 'cap' | 'paint' | 'fart';
+  sound: 'gun' | 'cap' | 'paint' | 'brick' | 'fart';
   words: {
     kills: string;
     grenade: string;
@@ -240,6 +240,58 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
     soften: true,
   },
 
+  bricks: {
+    id: 'bricks',
+    name: 'Bricks',
+    blurb: 'Snap-together builders on a giant baseplate.',
+    palette: {
+      floor: 0x4caf50, // baseplate
+      wall: 0xf4f1ea,
+      concrete: 0xc9ccd1,
+      crate: 0xd7263d, // crates are drawn as big bricks in rotating colors
+      ramp: 0xa7adb5,
+      accent: 0x1e64c8,
+      ammo: 0x2e9e48,
+      door: 0x1e64c8,
+      sand: 0xe8cf8a,
+      dark: 0x5b6370,
+      roof: 0xd7263d,
+      red: 0xd7263d,
+      water: 0x3aa0e8,
+    },
+    sky: 0xcfe8ff,
+    grid: null,
+    textures: { floor: 'studs', wall: 'blocks', concrete: 'blocks', roof: 'studs', ramp: 'blocks' },
+    roughness: 0.4,
+    bathroomProps: false,
+    figure: 'brick',
+    rifleman: { body: 0x4a505a, vest: 0x1d2027, visor: 0xff3b30 },
+    heavy: { body: 0x7d1f24, vest: 0x1d2027, visor: 0xffc23a },
+    hostage: { body: 0xf07b22, skin: 0xffd23a },
+    shots: {
+      tracer: 'shooter',
+      blobs: true,
+      blobSize: 0.035,
+      mark: 'splat',
+      markColor: 'shooter',
+      markSize: 0.07,
+      maxMarks: 400,
+      dust: 'shooter',
+      flash: 0xffffff,
+      enemyColor: 0xff3b30,
+    },
+    blast: { fire: 'rainbow', smoke: 0xf4f1ea, splats: true },
+    gun: { color: 0x3b4250, accent: 'player', extra: 'studs' },
+    grenade: 0xd7263d,
+    sound: 'brick',
+    words: {
+      kills: 'Smashes',
+      grenade: 'Brick bomb',
+      weapons: { rifle: 'Stud Blaster', smg: 'Clicker', shotgun: 'Brick Scatter', sniper: 'Long Plate', pistol: 'Mini Blaster' },
+    },
+    soften: true,
+  },
+
   potty: {
     id: 'potty',
     name: 'Pottymouth',
@@ -293,11 +345,12 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
   },
 };
 
-export const THEME_ORDER: ThemeId[] = ['classic', 'toy', 'paint', 'potty'];
+/** The order the lobby cycles through; the first is the default. */
+export const THEME_ORDER: ThemeId[] = ['toy', 'paint', 'bricks', 'potty', 'classic'];
 
 const STORAGE_KEY = 'cod.theme';
 
-/** ?theme=… wins, then the last theme picked on this browser, then classic. */
+/** ?theme=… wins, then the last theme picked on this browser, then Toy Soldiers. */
 export function initialTheme(): ThemeId {
   const param = new URLSearchParams(location.search).get('theme');
   if (param && param in THEMES) return param as ThemeId;
@@ -307,7 +360,7 @@ export function initialTheme(): ThemeId {
   } catch {
     // Storage blocked: fall through.
   }
-  return 'classic';
+  return THEME_ORDER[0]!;
 }
 
 export function saveTheme(id: ThemeId): void {

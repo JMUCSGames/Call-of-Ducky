@@ -12,6 +12,13 @@ const slate = 0x333333,
 const ducks = [0xffd21c, purple, teal, ice];
 const greens = [0x50892e, 0x38742c, 0x6b9937, 0x316835];
 
+/** Battle: everyone on a team wears its color (toy soldiers: green vs tan; ducks: yellow vs purple). */
+export function teamFinish(theme: ThemeDef, team: number, color: number) {
+  if (theme.id === 'potty') return team ? purple : 0xffd21c;
+  if (theme.id === 'toy') return team ? 0xc8a466 : greens[0]!;
+  return color;
+}
+
 export function playerFinish(theme: ThemeDef, slot: number, color: number) {
   if (theme.id === 'potty') return ducks[slot % 4]!;
   if (theme.id === 'toy') return greens[slot % 4]!;
@@ -53,6 +60,15 @@ class Sculpt {
     this.add(new RoundedBoxGeometry(w, h, d, 1, radius).rotateX(tilt), c, x, y, z);
   }
 
+  /** A box narrower at the top than the bottom (a brick figure torso). */
+  wedge(c: number, x: number, y: number, z: number, bottom: number, top: number, h: number, d: number) {
+    const g = new THREE.BoxGeometry(1, h, d);
+    const pos = g.attributes.position!;
+    for (let i = 0; i < pos.count; i++) pos.setX(i, pos.getX(i) * (pos.getY(i) > 0 ? top : bottom));
+    g.computeVertexNormals();
+    this.add(g, c, x, y, z);
+  }
+
   rod(c: number, a: THREE.Vector3Tuple, b: THREE.Vector3Tuple, radius: number, end = radius) {
     const delta = new THREE.Vector3(...b).sub(new THREE.Vector3(...a));
     const mid = new THREE.Vector3(...a).addScaledVector(delta, 0.5);
@@ -81,8 +97,13 @@ export function sculptCharacter(theme: ThemeDef, color: number, slot: number, he
   const duck = theme.id === 'potty';
   const toy = theme.id === 'toy';
   const paint = theme.id === 'paint';
+  const brick = theme.figure === 'brick';
   const enemy = slot < 0;
   const body = joint(root, 0, 0, 0);
+  if (brick) {
+    sculptBrickFigure(theme, body, color, slot, heavy);
+    return root;
+  }
   const head = joint(body, 0, duck ? 1.14 : 1.43, duck ? -0.16 : -0.045);
   const aim = joint(body, 0, duck ? 0.76 : 1.32, 0);
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: duck ? 0.31 : toy ? 0.34 : 0.62 });
@@ -206,6 +227,70 @@ export function sculptCharacter(theme: ThemeDef, color: number, slot: number, he
   return root;
 }
 
+/** A blocky building-brick figure, on the same joints as the soldier so it shares its walk. */
+function sculptBrickFigure(theme: ThemeDef, body: THREE.Group, color: number, slot: number, heavy: boolean) {
+  const enemy = slot < 0;
+  const yellow = 0xffd23a,
+    black = 0x15181d,
+    grey = 0x3b4250;
+  const legs = enemy ? theme.rifleman.vest : grey;
+  const hat = enemy ? (heavy ? theme.heavy.visor : theme.rifleman.vest) : color;
+  const lens = enemy ? (heavy ? theme.heavy.visor : theme.rifleman.visor) : 0x74daef;
+  const head = joint(body, 0, 1.45, 0);
+  const aim = joint(body, 0, 1.32, 0);
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3 });
+  const s = new Sculpt();
+  const sides = [-1, 1];
+
+  s.box(legs, 0, 0.865, 0, 0.44, 0.11, 0.25, 0, 0.012);
+  s.wedge(color, 0, 1.13, 0, 0.5, 0.34, 0.44, 0.24);
+  // Printed chest badge: a white star plate for players, a colored bar for enemies.
+  if (enemy) s.box(lens, 0, 1.2, -0.122, 0.16, 0.05, 0.012, 0, 0.004);
+  else {
+    s.box(0xffffff, 0, 1.17, -0.121, 0.13, 0.13, 0.01, 0, 0.004);
+    s.box(color, 0, 1.17, -0.127, 0.06, 0.06, 0.006, 0, 0.002);
+  }
+  s.rod(yellow, [0, 1.34, 0], [0, 1.46, 0], 0.075);
+  if (slot === 3 || heavy) s.rod(black, [0.12, 1.3, 0.13], [0.12, 1.85, 0.15], 0.012);
+  s.bake(body, mat);
+
+  // Round head with a face, under a studded helmet.
+  s.rod(yellow, [0, 0, 0], [0, 0.27, 0], 0.15);
+  for (const side of sides) s.oval(black, side * 0.055, 0.16, -0.146, 0.022, 0.03, 0.012);
+  s.box(black, 0, 0.085, -0.147, 0.085, 0.016, 0.01, 0, 0.004);
+  s.oval(hat, 0, 0.25, 0, 0.172, 0.11, 0.172, 0, 0, 24);
+  s.rod(hat, [0, 0.225, 0], [0, 0.245, 0], 0.19);
+  s.rod(hat, [0, 0.33, 0], [0, 0.4, 0], 0.075);
+  if (enemy) s.box(lens, 0, 0.205, -0.135, 0.24, 0.045, 0.06, 0, 0.01);
+  s.bake(head, mat);
+
+  // Straight arms out to C-hands on a studded blaster.
+  for (const side of sides) {
+    const hand: THREE.Vector3Tuple = [side > 0 ? 0.151 : 0.075, -0.077, side > 0 ? -0.32 : -0.58];
+    s.rod(color, [side * 0.22, -0.02, 0], hand, 0.068, 0.058);
+    s.oval(yellow, ...hand, 0.062, 0.07, 0.07);
+  }
+  const studs = enemy ? lens : color;
+  s.box(grey, 0.132, 0, -0.45, 0.1, 0.12, 0.5, 0, 0.012);
+  s.box(black, 0.132, -0.11, -0.33, 0.06, 0.16, 0.07, 0.2, 0.01);
+  s.rod(black, [0.132, 0, -0.68], [0.132, 0, -0.905], 0.032);
+  for (let i = 0; i < 4; i++) s.rod(studs, [0.132, 0.06, -0.28 - i * 0.11], [0.132, 0.09, -0.28 - i * 0.11], 0.028);
+  s.bake(aim, mat);
+
+  // Same leg lengths as the soldier (thigh 0.372, shin 0.33) so the leg solve fits.
+  for (const side of sides) {
+    const hip = joint(body, side * 0.112, 0.824, 0);
+    const knee = joint(hip, 0, -0.372, 0);
+    s.box(legs, 0, -0.17, 0, 0.21, 0.4, 0.24, 0, 0.012);
+    s.bake(hip, mat);
+    s.box(legs, 0, -0.165, 0, 0.205, 0.34, 0.235, 0, 0.012);
+    const ankle = joint(knee, 0, -0.33, 0);
+    s.bake(knee, mat);
+    s.box(legs, 0, -0.005, -0.045, 0.21, 0.134, 0.32, 0, 0.02);
+    s.bake(ankle, mat);
+  }
+}
+
 export function releaseSculpt(root: THREE.Object3D) {
   const materials = new Set<THREE.Material>();
   root.traverse((o) => {
@@ -324,7 +409,7 @@ export function addGrip(group: THREE.Group, theme: ThemeDef, color: number, leng
       s.oval(color, -0.053 - i * 0.022, -0.018 - i * 0.016, z + i * 0.029, 0.031, 0.032, 0.076, 0.45, 0, 24);
     }
   } else {
-    const glove = 0x252b33;
+    const glove = theme.figure === 'brick' ? 0xffd23a : 0x252b33;
     s.rod(color, [0.056, -0.07, 0.07], [0.142, -0.21, 0.21], 0.052, 0.075);
     s.oval(glove, 0.025, -0.06, 0.036, 0.052, 0.054, 0.073, 0.55);
     s.rod(color, [-0.066, -0.07, z + 0.023], [-0.195, -0.21, 0.035], 0.052, 0.073);
@@ -332,5 +417,5 @@ export function addGrip(group: THREE.Group, theme: ThemeDef, color: number, leng
     s.oval(glove, -0.04, -0.003, z, 0.021, 0.023, 0.057, 0.25);
     for (let i = 0; i < 4; i++) s.oval(glove, 0.026, -0.033, z - 0.045 + i * 0.027, 0.019, 0.031, 0.015);
   }
-  s.bake(group, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: rubber || theme.id === 'toy' ? 0.35 : 0.67 }));
+  s.bake(group, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: rubber || theme.id === 'toy' || theme.figure === 'brick' ? 0.35 : 0.67 }));
 }

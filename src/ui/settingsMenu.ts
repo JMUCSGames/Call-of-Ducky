@@ -119,6 +119,7 @@ export function settingsMenu(o: {
   const shared: MenuItem[] = [
     G({ section: 'Game · everyone', label: 'Volume', value: () => pct(g.volume), change: (d) => (g.volume = stepValue(g.volume, d, 0.05, vLo, vHi)) }),
     G({ label: 'Radio & menu sounds', value: () => pct(g.uiVolume), change: (d) => (g.uiVolume = stepValue(g.uiVolume, d, 0.1, vLo, vHi)) }),
+    G({ label: 'AI allies', value: () => onOff(g.allies), change: () => (g.allies = !g.allies), hint: 'Computer teammates fill empty player slots in missions and the arena. They fight, follow and revive, but never take a role.' }),
     G({
       label: 'Two-player split',
       value: () => (g.split === 'horizontal' ? 'Top / bottom' : 'Side by side'),

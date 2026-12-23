@@ -43,4 +43,7 @@ export type SimEvent =
   /** Launched (or landed) the recon drone. */
   | { type: 'drone'; slot: number; on: boolean }
   | { type: 'hostageHit'; id: number; by: number; killed: boolean }
-  | { type: 'slowMo'; seconds: number; scale: number };
+  | { type: 'slowMo'; seconds: number; scale: number }
+  /** Got into (`on`) or out of a vehicle or mounted gun. */
+  | { type: 'vehicle'; slot: number; vehicle: number; on: boolean }
+  | { type: 'vehicleDestroyed'; id: number; pos: Vec3 };

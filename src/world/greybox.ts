@@ -87,6 +87,8 @@ export const GREYBOX: LevelSpec = {
     spawn_2: { p: [3, 0, 24] },
     spawn_3: { p: [-3, 0, 20] },
     spawn_4: { p: [3, 0, 20] },
+    // Mounted MG on the raised platform, covering the north side where enemies arrive.
+    mg_platform: { p: [12, 2.5, -13.4], yaw: 0 },
   },
   volumes: {},
   enemySpawns: [

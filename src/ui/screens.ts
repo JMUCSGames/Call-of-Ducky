@@ -31,10 +31,14 @@ export interface LobbyMode {
   theme: { name: string; blurb: string; key: string };
   /** Button that opens Settings. */
   settingsKey: string;
+  /** Empty slots will be played by AI allies (Settings → AI allies, not on the range). */
+  allies: boolean;
 }
 
 export interface LobbyRole {
   name: string;
+  /** Team color (Battle). */
+  color?: string;
   brief: string;
   /** HTML: how to change it. */
   hint: string;
@@ -61,11 +65,12 @@ export class LobbyScreen extends Screen {
       .map((slot, i) => {
         const color = PLAYER_COLORS[i]!;
         if (!slot) {
-          return `<div class="slot empty" style="--c:${color}"><div class="p">P${i + 1}</div><div class="msg">Press <b>A</b> or <b>Start</b><br>(<b>Enter</b> for keyboard)</div></div>`;
+          const ally = mode.allies ? '<div class="ally">AI ally until someone joins</div>' : '';
+          return `<div class="slot empty" style="--c:${color}"><div class="p">P${i + 1}</div>${ally}<div class="msg">Press <b>A</b> or <b>Start</b><br>(<b>Enter</b> for keyboard)</div></div>`;
         }
         const assist = slot.source.kind === 'pad' ? `<div class="assist">Aim assist: <span>◀ ${esc(aimAssistName(slot.settings))} ▶</span><br><small>D-pad left/right</small></div>` : '';
         const r = roles[i];
-        const role = r ? `<div class="role">${esc(r.name)} <small>${esc(r.brief)}<br>${r.hint}</small></div>` : '';
+        const role = r ? `<div class="role"${r.color ? ` style="color:${r.color}"` : ''}>${esc(r.name)} <small>${esc(r.brief)}<br>${r.hint}</small></div>` : '';
         return `<div class="slot" style="--c:${color}"><div class="p">P${i + 1}</div><div class="dev">${esc(describe(slot.source))}</div>${role}${assist}<div class="msg">${slot.source.kind === 'bot' ? 'Bot' : `Ready · <b>${esc(leaveHint(slot))}</b> to leave`}</div></div>`;
       })
       .join('');

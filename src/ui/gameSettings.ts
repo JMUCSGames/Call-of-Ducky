@@ -21,6 +21,8 @@ export interface GameSettings {
   safeArea: number;
   /** Show the frame-rate counter in the corner. */
   showFps: boolean;
+  /** Fill empty player slots with AI teammates in missions and the arena. */
+  allies: boolean;
 }
 
 export const GAME_SETTING_LIMITS = {
@@ -42,6 +44,7 @@ export function defaultGameSettings(): GameSettings {
     hudScale: 1,
     safeArea: 0.05,
     showFps: false,
+    allies: true,
   };
 }
 
@@ -73,6 +76,7 @@ export function loadGameSettings(store = storage()): GameSettings {
   if (QUALITIES.includes(saved.quality as QualityLevel)) s.quality = saved.quality as QualityLevel;
   if (typeof saved.dynamicResolution === 'boolean') s.dynamicResolution = saved.dynamicResolution;
   if (typeof saved.showFps === 'boolean') s.showFps = saved.showFps;
+  if (typeof saved.allies === 'boolean') s.allies = saved.allies;
   return s;
 }
 

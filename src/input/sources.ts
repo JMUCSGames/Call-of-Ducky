@@ -221,7 +221,7 @@ export class KeyboardMouseSource implements InputSource {
   }
 
   confirmPressed(): boolean {
-    return this.justDown.has('Enter');
+    return this.justDown.has('Enter') || this.justDown.has('NumpadEnter');
   }
 
   backPressed(): boolean {
@@ -259,14 +259,14 @@ export class KeyboardMouseSource implements InputSource {
     return {
       dy: this.navY.update(y, t),
       dx: this.navX.update(x, t),
-      ok: this.justDown.has('Enter') || this.justDown.has('Space'),
+      ok: this.justDown.has('Enter') || this.justDown.has('NumpadEnter') || this.justDown.has('Space'),
       back: this.justDown.has('Escape') || this.justDown.has('Backspace'),
     };
   }
 
   /** Lobby: Enter joins keyboard + mouse. */
   joinPressed(): boolean {
-    return this.justDown.has('Enter');
+    return this.justDown.has('Enter') || this.justDown.has('NumpadEnter');
   }
 }
 

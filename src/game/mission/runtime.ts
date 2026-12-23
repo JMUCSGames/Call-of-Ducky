@@ -93,7 +93,7 @@ export class MissionRun {
 
   /** Replay everything before the starting checkpoint (doors, flags), then start. */
   private begin(ctx: MissionCtx): void {
-    const players = ctx.sim.players.size;
+    const players = ctx.sim.playerCount;
     for (let i = 0; i < this.startAt && i < this.objectives.length; i++) {
       const o = this.objectives[i]!;
       if ((o.minPlayers ?? 1) > players) continue;
@@ -108,7 +108,7 @@ export class MissionRun {
   }
 
   private advance(ctx: MissionCtx): void {
-    const players = ctx.sim.players.size;
+    const players = ctx.sim.playerCount;
     do this.index++;
     while (this.index < this.objectives.length && (this.objectives[this.index]!.minPlayers ?? 1) > players);
     this.objectiveTime = 0;

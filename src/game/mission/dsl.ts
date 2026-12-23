@@ -18,10 +18,10 @@ export function anyOf(...conds: Condition[]): Condition {
   return (ctx) => conds.map((c) => c(ctx)).some(Boolean);
 }
 
-/** Every player still in the fight (up or downed) is inside the volume. */
+/** Every human player still in the fight (up or downed) is inside the volume. AI allies tag along. */
 export function everyoneIn(volume: string): Condition {
   return (ctx) => {
-    const ps = [...ctx.sim.players.values()].filter((p) => p.health.state !== 'dead');
+    const ps = [...ctx.sim.players.values()].filter((p) => !p.ai && p.health.state !== 'dead');
     return ps.length > 0 && ps.every((p) => ctx.inVolume(p, volume));
   };
 }
@@ -196,7 +196,7 @@ export function heldFor(seconds: number, cond: Condition): Condition & { readonl
 
 /** One player, holding every core role. */
 export function solo(ctx: MissionCtx): boolean {
-  return ctx.sim.players.size === 1;
+  return ctx.sim.playerCount === 1;
 }
 
 // ---------------------------------------------------------------- actions
@@ -320,7 +320,7 @@ export function alertTag(tag: string, at: string): Action {
 
 /** Enemy count for a squad: grows with players and difficulty, clamped. */
 export function scaled(ctx: MissionCtx, base: number, max: number): number {
-  return Math.min(max, Math.max(2, Math.round((base + ctx.sim.players.size) * ctx.sim.difficulty.countMult)));
+  return Math.min(max, Math.max(2, Math.round((base + ctx.sim.playerCount) * ctx.sim.difficulty.countMult)));
 }
 
 /** Spawn specs for `n` riflemen at `prefix_1..n` (wrapping round the markers that exist). */

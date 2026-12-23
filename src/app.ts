@@ -7,6 +7,7 @@ import { WEAPONS, type WeaponId } from './content/weapons';
 import { GameLoop } from './core/loop';
 import { DebugOverlay } from './debug/overlay';
 import { ASSIST_LEVELS } from './game/aimAssist';
+import { AllyBrain } from './game/ai/ally';
 import type { SimEvent } from './game/events';
 import { assignRoles } from './game/mission/runtime';
 import type { MissionDef, RoleId } from './game/mission/types';
@@ -21,7 +22,7 @@ import { Btn } from './input/buttons';
 import { Act, EMPTY_COMMAND, type PlayerCommand } from './input/command';
 import { GamepadManager } from './input/gamepadManager';
 import { glyph } from './input/glyphs';
-import { PLAYER_COLORS, PlayerSlots, type Slot } from './input/slots';
+import { MAX_PLAYERS, PLAYER_COLORS, PlayerSlots, type Slot } from './input/slots';
 import { BotSource, KeyboardMouseSource, PadSource, type InputSource } from './input/sources';
 import type { Renderer } from './render/renderer';
 import { Hud, type HudMarker, type HudPlayer } from './ui/hud';
@@ -33,6 +34,9 @@ import { loadInputSettings, saveInputSettings } from './input/settings';
 import { DynamicResolution } from './render/dynamicResolution';
 import { FrameBench } from './debug/bench';
 import { GREYBOX } from './world/greybox';
+import { BATTLEFIELD } from './world/battlefield';
+import { BATTLE, TEAMS } from './game/battle';
+import { shotWeapon } from './content/vehicles';
 import { buildLevelData, buildLevelVisuals, disposeLevelVisuals, type LevelSpec, type LevelVisuals } from './world/levelSpec';
 import type { LevelData } from './world/level';
 
@@ -42,7 +46,7 @@ const FIRE_MODE_LABEL = { auto: 'AUTO', semi: 'SEMI', pump: 'PUMP', bolt: 'BOLT'
 
 /** What the lobby can start: LB/RB picks the mode, LT/RT the difficulty. */
 interface ModeDef {
-  kind: 'mission' | 'arena' | 'range';
+  kind: 'mission' | 'arena' | 'battle' | 'range';
   id: string;
   name: string;
   detail: string;
@@ -53,6 +57,13 @@ interface ModeDef {
 const MODES: ModeDef[] = [
   ...MISSION_DEFS.map((m): ModeDef => ({ kind: 'mission', id: m.id, name: m.name, detail: m.summary, level: m.level, mission: m })),
   { kind: 'arena', id: 'arena', name: 'Arena', detail: 'Survive 5 waves together on the greybox yard.', level: GREYBOX },
+  {
+    kind: 'battle',
+    id: 'battle',
+    name: 'Battle',
+    detail: 'Two teams parachute in at opposite ends of a big field. Last team standing wins. Jeeps, tanks and mounted guns.',
+    level: BATTLEFIELD,
+  },
   { kind: 'range', id: 'range', name: 'Practice Range', detail: 'Targets and unlimited ammo. No enemies.', level: GREYBOX },
 ];
 
@@ -110,6 +121,8 @@ export class App {
   private readonly debug: DebugOverlay;
   private readonly lobbyCamera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 300);
   private readonly commands = new Map<number, PlayerCommand>();
+  /** AI allies in this run, by slot (the slots nobody joined). */
+  private readonly allies = new Map<number, AllyBrain>();
   private lobbySignature = '';
   private pauseSignature = '';
   private lobbyTime = 0;
@@ -117,6 +130,8 @@ export class App {
   private diffIndex = 1;
   /** Role each player picked in the lobby, by slot. */
   private readonly rolePrefs = new Map<number, RoleId>();
+  /** Battle: the team each player picked in the lobby (default: alternate by slot). */
+  private readonly teamPrefs = new Map<number, number>();
   /** Objective index the next run starts at (checkpoint retry). */
   private startAt = 0;
   /** Where a failed mission can be retried from. */
@@ -262,6 +277,7 @@ export class App {
     const difficulty = this.difficulty.id;
     if (m.kind === 'range') return Sim.withRange({ level, seed });
     if (m.kind === 'arena') return new Sim({ level, mode: 'arena', difficulty, seed });
+    if (m.kind === 'battle') return new Sim({ level, mode: 'battle', difficulty, seed });
     return new Sim({ level, mode: 'mission', difficulty, seed, mission: { def: m.mission!, roles: this.lobbyRoles(), startAt: this.startAt } });
   }
 
@@ -283,6 +299,7 @@ export class App {
       for (const slot of this.slots.active) {
         this.commands.set(slot.index, slot.source.connected ? slot.source.command(dt, slot.settings) : EMPTY_COMMAND);
       }
+      for (const [slot, brain] of this.allies) this.commands.set(slot, brain.command(this.sim, dt));
     }
     this.sim.step(dt, this.commands);
     this.frameEvents.push(...this.sim.events);
@@ -402,8 +419,11 @@ export class App {
 
     this.handleAssistInput();
 
-    // Mode: LB/RB (Q/E). Difficulty: LT/RT (Z/X). Own role: D-pad up/down (arrow keys).
-    for (const s of humans) {
+    // Mode: LB/RB (Q/E). Difficulty: LT/RT (Z/X). Theme: Y (R). Own role: D-pad up/down (arrow keys).
+    // The keyboard can change mode, difficulty and theme before joining, as the lobby hints show.
+    const pickers: { source: InputSource; index: number }[] = [...humans];
+    if (!humans.some((s) => s.source === this.kbm)) pickers.push({ source: this.kbm, index: -1 });
+    for (const s of pickers) {
       const dir = s.source.cyclePressed();
       if (dir) {
         this.modeIndex = (this.modeIndex + dir + MODES.length) % MODES.length;
@@ -412,7 +432,10 @@ export class App {
       const d = s.source.difficultyPressed();
       if (d) this.diffIndex = Math.max(0, Math.min(DIFFICULTY_ORDER.length - 1, this.diffIndex + d));
       const r = s.source.rolePressed();
-      if (r) this.cycleRole(s.index, r);
+      if (r && s.index >= 0) {
+        if (this.mode.kind === 'battle') this.teamPrefs.set(s.index, 1 - this.teamOf(s.index));
+        else this.cycleRole(s.index, r);
+      }
       if (s.source.altPressed()) this.setTheme(nextTheme(this.themeId, 1));
     }
 
@@ -430,7 +453,9 @@ export class App {
       this.modeIndex +
       this.diffIndex +
       this.themeId +
+      this.settings.allies +
       [...this.lobbyRoles()].map(([s, r]) => `${s}${r}`).join() +
+      this.slots.active.map((s) => this.teamOf(s.index)).join() +
       (first?.source.kind ?? '');
     if (signature !== this.lobbySignature) {
       this.lobbySignature = signature;
@@ -459,6 +484,7 @@ export class App {
                 },
           theme: { name: this.theme.name, blurb: this.theme.blurb, key: pad ? glyph(pad.profile.kind, Btn.North) : 'R' },
           settingsKey: pad ? glyph(pad.profile.kind, Btn.West) : 'Tab',
+          allies: this.settings.allies && this.mode.kind !== 'range' && this.mode.kind !== 'battle' && humans.length > 0,
         },
         this.lobbyRoleCards(),
       );
@@ -513,18 +539,88 @@ export class App {
     this.sim = this.createSim();
     this.view.reset();
     this.endTimer = -1;
-    for (const slot of this.slots.active) {
-      const spawn = this.levelData.playerSpawns[slot.index]!;
-      this.sim.addPlayer(slot.index, spawn, this.levelData.markers[`spawn_${slot.index + 1}`]?.yaw ?? 0);
-      this.view.addPlayer(slot.index, slot.color);
+    if (this.mode.kind === 'battle') {
+      this.startBattle();
+    } else {
+      for (const slot of this.slots.active) {
+        const spawn = this.levelData.playerSpawns[slot.index]!;
+        this.sim.addPlayer(slot.index, spawn, this.levelData.markers[`spawn_${slot.index + 1}`]?.yaw ?? 0);
+        this.view.addPlayer(slot.index, slot.color);
+      }
+      this.addAllies();
     }
     this.view.warmup();
     this.frameEvents.length = 0;
     this.setState('playing');
   }
 
+  /**
+   * Fill the slots nobody joined with AI teammates (missions and the arena, not
+   * the range or a benchmark). They get a body in the world but no viewport.
+   */
+  private addAllies(): void {
+    if (!this.settings.allies || this.mode.kind === 'range' || this.bench) return;
+    const seed = this.sim.rng.int(1, 1e9);
+    for (let i = 0; i < MAX_PLAYERS; i++) {
+      if (this.slots.slots[i]) continue;
+      const spawn = this.levelData.playerSpawns[i] ?? this.levelData.playerSpawns[0]!;
+      this.sim.addPlayer(i, spawn, this.levelData.markers[`spawn_${i + 1}`]?.yaw ?? 0, undefined, true);
+      this.view.addPlayer(i, PLAYER_COLORS[i]!, false);
+      this.allies.set(i, new AllyBrain(i, seed + i));
+    }
+  }
+
+  /**
+   * Battle: humans drop in with the team they picked; AI soldiers (slots 4 and
+   * up) fill both teams to `BATTLE.teamSize`. With AI allies off, only an empty
+   * side gets bots, as many as the other side has players, so there's a fight.
+   */
+  private startBattle(): void {
+    const humans = this.slots.active.map((s) => s.index).sort((a, b) => a - b);
+    const counts = [0, 0];
+    for (const slot of humans) {
+      const team = this.teamOf(slot);
+      const s = this.slots.slots[slot]!;
+      this.sim.addBattlePlayer(slot, team, counts[team]!++, false);
+      this.view.addPlayer(slot, s.color, true, { index: team, color: TEAMS[team]!.color });
+    }
+    const want = counts.map((n, t) => (this.bench ? n : this.settings.allies ? Math.max(n, BATTLE.teamSize) : n > 0 ? n : counts[1 - t]!));
+    const seed = this.sim.rng.int(1, 1e9);
+    let slot = MAX_PLAYERS;
+    for (const team of [0, 1]) {
+      while (counts[team]! < want[team]!) {
+        this.sim.addBattlePlayer(slot, team, counts[team]!++, true);
+        this.view.addPlayer(slot, TEAMS[team]!.color, false, { index: team, color: TEAMS[team]!.color });
+        this.allies.set(slot, new AllyBrain(slot, seed + slot));
+        slot++;
+      }
+    }
+  }
+
+  /** Battle team for a player slot: their lobby pick, else alternating. */
+  private teamOf(slot: number): number {
+    return this.teamPrefs.get(slot) ?? slot % 2;
+  }
+
+  /** "P3" for a player, "P3 · AI" for an ally, "Blue AI 2" for a battle bot. */
+  private playerName(slot: number): string {
+    if (slot >= MAX_PLAYERS) {
+      const team = this.sim.players.get(slot)?.team ?? 0;
+      const n = [...this.sim.players.values()].filter((q) => q.slot >= MAX_PLAYERS && q.team === team && q.slot <= slot).length;
+      return `${TEAMS[team]!.name} AI ${n}`;
+    }
+    return this.allies.has(slot) ? `P${slot + 1} · AI` : `P${slot + 1}`;
+  }
+
+  /** Marker color for a player: their own, or their team's for battle bots. */
+  private colorOf(slot: number): string {
+    return PLAYER_COLORS[slot] ?? TEAMS[this.sim.players.get(slot)?.team ?? 0]!.color;
+  }
+
   private removePlayers(): void {
-    for (const slot of [0, 1, 2, 3]) {
+    this.allies.clear();
+    const slots = new Set([0, 1, 2, 3, ...this.sim.players.keys()]);
+    for (const slot of slots) {
       this.sim.removePlayer(slot);
       this.view.removePlayer(slot);
     }
@@ -543,8 +639,8 @@ export class App {
     const lost = this.slots.disconnected;
 
     if (this.state === 'playing') {
-      const phase = this.sim.arena?.phase ?? this.sim.run?.phase;
-      if (phase === 'won' || phase === 'failed') {
+      const phase = this.sim.arena?.phase ?? this.sim.run?.phase ?? this.sim.battle?.phase;
+      if (phase === 'won' || phase === 'failed' || phase === 'over') {
         if (this.endTimer < 0) this.endTimer = RESULTS_DELAY;
         this.endTimer -= dt;
         if (this.endTimer <= 0) {
@@ -706,6 +802,7 @@ export class App {
       row('Fire / aim', 'RT / LT', 'Mouse buttons'),
       row('Reload · hold: revive, ammo, use', 'X', 'R · F'),
       row('Swap weapon', 'Y', 'E'),
+      row('Vehicle / gun: in · out · seat', 'X · X · Y', 'F · F · E'),
       row(`Throw ${g}`, 'RB', 'G'),
       row('Ping', 'D-pad ▲', 'Q'),
       row('Jump · crouch', 'A · B', 'Space · C'),
@@ -779,9 +876,13 @@ export class App {
   }
 
   private showResults(): void {
-    const rows = [...this.sim.players.values()].map((p) => ({
-      color: PLAYER_COLORS[p.slot]!,
-      name: `P${p.slot + 1}`,
+    const battle = this.sim.battle;
+    const players = [...this.sim.players.values()];
+    // Battle: grouped by team, winners first.
+    if (battle) players.sort((a, b) => (a.team === battle.winner ? 0 : 1) - (b.team === battle.winner ? 0 : 1) || a.team - b.team || a.slot - b.slot);
+    const rows = players.map((p) => ({
+      color: this.colorOf(p.slot),
+      name: this.playerName(p.slot),
       kills: p.stats.kills,
       revives: p.stats.revives,
       downs: p.stats.downs,
@@ -818,6 +919,14 @@ export class App {
           : `<b>${a}</b> try again · <b>${back}</b> back to the lobby`;
       const reason = won || !run.failReason ? undefined : soften(this.theme, run.failReason);
       this.results.render({ title: won ? 'MISSION COMPLETE' : 'MISSION FAILED', won, summary, reason, stars, rows, hints, killsLabel: this.theme.words.kills });
+    } else if (battle) {
+      this.retryCheckpoint = 0;
+      const title = battle.winner < 0 ? 'DRAW' : `${TEAMS[battle.winner]!.name.toUpperCase()} TEAM WINS`;
+      const mine = this.slots.active.map((s) => this.teamOf(s.index));
+      // "Won" (green) when every human was on the winning side.
+      const won = battle.winner >= 0 && mine.length > 0 && mine.every((t) => t === battle.winner);
+      const summary = `Battle · ${diff} · ${formatTime(battle.time)}`;
+      this.results.render({ title, won, summary, rows, hints: `<b>${a}</b> play again · <b>${back}</b> back to the lobby`, killsLabel: this.theme.words.kills });
     } else {
       const arena = this.sim.arena!;
       const won = arena.phase === 'won';
@@ -863,7 +972,7 @@ export class App {
                 revive: h.revive,
                 reviver: h.reviver >= 0 ? `P${h.reviver + 1}` : null,
                 spectating: h.state === 'dead' ? this.spectating(p) : null,
-                returns: this.sim.run ? 'NEXT OBJECTIVE' : 'NEXT WAVE',
+                returns: this.sim.run ? 'NEXT OBJECTIVE' : this.sim.battle ? 'NEXT BATTLE' : 'NEXT WAVE',
               }
             : null,
         interact: this.interactPrompt(p, s.source),
@@ -874,7 +983,7 @@ export class App {
         drone: p.drone ? `<div class="info">DRONE · ${Math.round(Math.hypot(p.drone.pos.x - p.drone.relay.x, p.drone.pos.z - p.drone.relay.z))}/${DRONE.range} m · STRIKES ${this.sim.strikeCharges}</div>` : null,
         hack: this.hackFor(p, s.source),
         rangefinder: this.rangefinderFor(p, w.def.id === 'rangefinder' && w.ads > 0.85),
-        weapon: {
+        weapon: this.vehicleReadout(p, s.index) ?? {
           name: weaponName(this.theme, w.def.id as WeaponId, w.def.name),
           mag: w.mag.mag,
           magSize: w.def.magSize,
@@ -902,8 +1011,16 @@ export class App {
     this.radio = this.radio.filter((r) => r.left > 0);
   }
 
-  /** Lobby cards: each player's role and how to change it. */
+  /** Lobby cards: each player's role (Battle: team) and how to change it. */
   private lobbyRoleCards() {
+    if (this.mode.kind === 'battle') {
+      return this.slots.slots.map((slot) => {
+        if (!slot) return null;
+        const team = TEAMS[this.teamOf(slot.index)]!;
+        const hint = slot.source.kind === 'bot' ? '' : slot.source.kind === 'pad' ? 'D-pad ▲▼ to switch' : '↑ ↓ to switch';
+        return { name: `${team.name} team`, color: team.color, brief: '', hint };
+      });
+    }
     const def = this.mode.mission;
     if (!def) return [];
     const roles = this.lobbyRoles();
@@ -951,9 +1068,47 @@ export class App {
   }
 
   private spectating(p: SimPlayer): string | null {
-    const others = [...this.sim.players.values()].filter((q) => q !== p && q.health.state !== 'dead');
+    const others = [...this.sim.players.values()].filter((q) => q !== p && q.health.state !== 'dead' && q.team === p.team);
     const q = others.find((o) => o.health.state === 'up') ?? others[0];
-    return q ? `P${q.slot + 1}` : null;
+    return q ? this.playerName(q.slot) : null;
+  }
+
+  /** In a vehicle or on a gun: what it is, its health, and the gun's heat or reload. */
+  private vehicleReadout(p: SimPlayer, slot: number): HudPlayer['weapon'] | null {
+    const v = this.sim.vehicleOf(p);
+    if (!v || !p.seat) return null;
+    const seat = v.def.seats[p.seat.seat]!;
+    const hp = Number.isFinite(v.def.health) ? ` · ${Math.ceil((v.health / v.def.health) * 100)}%` : '';
+    const g = v.gun;
+    const w = g.weapon;
+    let countText: string;
+    let reload = -1;
+    if (!seat.gun) {
+      countText = `${Math.round(Math.abs(v.speed) * 3.6)} km/h`;
+    } else if (g.blast) {
+      countText = v.cooldown > 0 ? 'LOADING' : 'READY';
+      reload = v.cooldown > 0 ? 1 - v.cooldown / g.cooldown : -1;
+    } else {
+      countText = v.overheated ? 'OVERHEATED' : `HEAT ${Math.round(v.heat * 100)}%`;
+      reload = v.heat > 0.02 ? v.heat : -1;
+    }
+    return {
+      name: v.def.mobile ? `${v.def.name.toUpperCase()}${seat.gun ? ` · ${w.name}` : ''}${hp}` : w.name,
+      countText,
+      noCross: !seat.gun,
+      mag: 1,
+      magSize: 1,
+      reserve: 0,
+      grenades: p.weapons.grenades,
+      reload,
+      spreadPx: seat.gun ? this.view.spreadToPixels(slot, w.hipSpread + (w.adsSpread - w.hipSpread) * p.seat.zoom) : 0,
+      infinite: true,
+      inventory: [],
+      ads: 0,
+      scoped: false,
+      milPx: 0,
+      tool: false,
+    };
   }
 
   /** The upload minigame for a player at a terminal. */
@@ -997,15 +1152,17 @@ export class App {
       if (at) out.push({ ...at, kind, color, label, clamp });
     };
     const dist = (q: { x: number; z: number }) => `${Math.round(Math.hypot(q.x - me.x, q.z - me.z))}m`;
-    for (const ping of this.sim.pings.list) add(ping.pos, ping.kind, PLAYER_COLORS[ping.slot]!, dist(ping.pos), true);
+    const mates = (slot: number) => this.sim.players.get(slot)?.team === p.team;
+    for (const ping of this.sim.pings.list) if (mates(ping.slot)) add(ping.pos, ping.kind, this.colorOf(ping.slot), dist(ping.pos), true);
     for (const q of this.sim.players.values()) {
-      if (q === p || q.health.state === 'dead') continue;
+      // Battle: only your own team gets markers.
+      if (q === p || q.health.state === 'dead' || q.team !== p.team) continue;
       const s = q.motor.state;
-      const color = PLAYER_COLORS[q.slot]!;
+      const color = this.colorOf(q.slot);
       if (q.health.state === 'downed') {
-        add({ x: s.pos.x, y: s.pos.y + 1.1, z: s.pos.z }, 'downed', color, `P${q.slot + 1} · ${Math.ceil(q.health.bleed)}s`, true);
+        add({ x: s.pos.x, y: s.pos.y + 1.1, z: s.pos.z }, 'downed', color, `${this.playerName(q.slot)} · ${Math.ceil(q.health.bleed)}s`, true);
       } else {
-        add({ x: s.pos.x, y: s.pos.y + s.eyeHeight + 0.55, z: s.pos.z }, 'teammate', color, `P${q.slot + 1}`, false);
+        add({ x: s.pos.x, y: s.pos.y + s.eyeHeight + 0.55, z: s.pos.z }, 'teammate', color, this.playerName(q.slot), false);
       }
     }
     // Strikes on the way: everyone gets a warning where they'll land.
@@ -1050,9 +1207,15 @@ export class App {
     if (run) {
       if (run.phase === 'won') return 'MISSION COMPLETE';
       if (run.phase === 'failed') return 'MISSION FAILED';
-      const n = run.objectives.filter((o) => (o.minPlayers ?? 1) <= this.sim.players.size).length;
-      const i = run.objectives.slice(0, run.index + 1).filter((o) => (o.minPlayers ?? 1) <= this.sim.players.size).length;
+      const n = run.objectives.filter((o) => (o.minPlayers ?? 1) <= this.sim.playerCount).length;
+      const i = run.objectives.slice(0, run.index + 1).filter((o) => (o.minPlayers ?? 1) <= this.sim.playerCount).length;
       return `${this.mode.name.toUpperCase()} · ${i}/${n} · ${formatTime(run.time)}`;
+    }
+    const b = this.sim.battle;
+    if (b) {
+      if (b.phase === 'over') return b.winner < 0 ? 'DRAW' : `${TEAMS[b.winner]!.name.toUpperCase()} TEAM WINS`;
+      const up = [0, 1].map((t) => [...this.sim.players.values()].filter((p) => p.team === t && p.health.state === 'up').length);
+      return `${TEAMS[0]!.name.toUpperCase()} ${up[0]} · ${up[1]} ${TEAMS[1]!.name.toUpperCase()} · ${formatTime(b.time)}`;
     }
     const a = this.sim.arena;
     if (!a) return 'PRACTICE RANGE';
@@ -1080,19 +1243,26 @@ export class App {
           break;
         }
         const p = this.sim.players.get(e.slot);
-        const def = WEAPONS[e.weapon as keyof typeof WEAPONS];
+        const def = shotWeapon(e.weapon);
         // Pellets after the first are the same trigger pull.
         if (!def || (def.pellets > 1 && !e.tracer)) break;
+        if (p?.ai) {
+          // An ally's gun is a world sound: quieter with distance from the nearest human.
+          const near = this.nearestPlayer(e.origin);
+          this.sfx.shot(e.weapon, this.panFor(near.slot), Math.max(0.15, 0.7 - near.dist / 70), 'mid');
+          break;
+        }
         this.sfx.shot(e.weapon, this.panFor(e.slot));
         if (p) this.rumble(e.slot, ...def.rumble);
         break;
       }
       case 'hit':
-        if (e.friendly || e.slot < 0) break;
+        if (e.friendly || e.slot < 0 || this.allies.has(e.slot)) break;
         this.hud.hitmarker(e.slot, e.kill, e.head);
         this.sfx.hitmarker(this.panFor(e.slot), e.kill);
         break;
       case 'playerHit':
+        if (this.allies.has(e.slot)) break;
         this.hud.hurt(e.slot, e.from, e.amount);
         this.sfx.hurt(this.panFor(e.slot));
         this.rumble(e.slot, 0.55, 0.35, 110);
@@ -1108,6 +1278,7 @@ export class App {
         this.sfx.ping(this.panFor(e.slot), e.kind === 'enemy');
         break;
       case 'resupply':
+        if (this.allies.has(e.slot)) break;
         this.sfx.reload(this.panFor(e.slot));
         break;
       case 'wave':
@@ -1150,6 +1321,9 @@ export class App {
       case 'drone':
         this.sfx.drone(this.panFor(e.slot), e.on);
         break;
+      case 'vehicle':
+        if (!this.allies.has(e.slot)) this.sfx.vehicle(this.panFor(e.slot), e.on);
+        break;
       case 'hostageHit':
         if (e.by >= 0) this.radio.unshift({ text: soften(this.theme, e.killed ? 'You killed a hostage!' : 'Check your fire! You hit a hostage!'), left: 2.5, slot: e.by });
         break;
@@ -1157,14 +1331,17 @@ export class App {
         this.sfx.wave(e.won);
         break;
       case 'dryFire':
+        if (this.allies.has(e.slot)) break;
         this.sfx.click(this.panFor(e.slot));
         break;
       case 'reload':
+        if (this.allies.has(e.slot)) break;
         this.sfx.reload(this.panFor(e.slot));
         break;
       case 'explosion': {
         let nearest = Infinity;
         for (const p of this.sim.players.values()) {
+          if (p.ai) continue;
           const s = p.motor.state.pos;
           const d = Math.hypot(s.x - e.pos.x, s.y - e.pos.y, s.z - e.pos.z);
           nearest = Math.min(nearest, d);
@@ -1180,7 +1357,9 @@ export class App {
 
   private nearestPlayer(at: { x: number; y: number; z: number }): { slot: number; dist: number } {
     let best = { slot: -1, dist: Infinity };
+    // Only humans are listening.
     for (const p of this.sim.players.values()) {
+      if (p.ai) continue;
       const s = p.motor.state.pos;
       const d = Math.hypot(s.x - at.x, s.y - at.y, s.z - at.z);
       if (d < best.dist) best = { slot: p.slot, dist: d };

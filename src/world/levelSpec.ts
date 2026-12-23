@@ -148,6 +148,8 @@ export interface LevelVisuals {
  * meshes, sky, fog and lights. Collision never changes with the theme, so props
  * like toilets are drawn inside their crate's box.
  */
+const BRICK_KEYS = ['brickRed', 'brickBlue', 'brickYellow', 'brickGreen', 'brickWhite'];
+
 export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: ThemeDef = THEMES.classic): LevelVisuals {
   const root = new THREE.Group();
   root.name = spec.name;
@@ -160,11 +162,29 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
   };
   const m = new THREE.Matrix4();
   const one = new THREE.Vector3(1, 1, 1);
+  let bricks = 0;
   for (const blk of allBlocks(spec)) {
     const { pos, q } = transform(blk.p, blk.r);
     m.compose(pos, q, one);
     if (theme.bathroomProps && blk.c === 'crate') {
       for (const [key, g] of bathroomProp(blk.s)) add(key, g.applyMatrix4(m));
+      continue;
+    }
+    if (blk.c === 'crate' && theme.figure === 'brick') {
+      // A giant building brick: studs on top, colors rotating crate by crate.
+      const [w, h, d] = blk.s;
+      const key = BRICK_KEYS[bricks++ % BRICK_KEYS.length]!;
+      add(key, new RoundedBoxGeometry(w, h, d, 1, Math.min(0.03, Math.min(w, h, d) * 0.1)).applyMatrix4(m));
+      const pitch = Math.max(0.4, Math.max(w, d) / 8);
+      const nx = Math.max(1, Math.round(w / pitch));
+      const nz = Math.max(1, Math.round(d / pitch));
+      const r = Math.min(w / nx, d / nz) * 0.3;
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < nz; j++) {
+          const stud = new THREE.CylinderGeometry(r, r, r * 0.7, 14).toNonIndexed().translate((i + 0.5) * (w / nx) - w / 2, h / 2 + r * 0.35, (j + 0.5) * (d / nz) - d / 2);
+          add(key, stud.applyMatrix4(m));
+        }
+      }
       continue;
     }
     if (blk.c === 'crate') {
@@ -205,6 +225,7 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
   }
   const extraColors: Record<string, number> = {
     trim: theme.id === 'paint' ? 0xffed94 : theme.id === 'toy' ? 0xe94b39 : 0x514d42,
+    brickRed: 0xd7263d, brickBlue: 0x1e64c8, brickYellow: 0xf5c518, brickGreen: 0x2e9e48, brickWhite: 0xf4f1ea,
     chrome: 0x809aa3, porcelain: 0xf6f6f2, seat: 0x84cbd3, basin: 0xf6f6f2,
   };
   const textures = new Map<string, THREE.Texture>();

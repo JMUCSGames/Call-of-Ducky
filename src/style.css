@@ -215,6 +215,10 @@ body {
   border-style: dashed;
   opacity: 0.6;
 }
+.lobby .slot .ally {
+  font-weight: 700;
+  color: var(--c);
+}
 .lobby .slot .p {
   font-size: calc(var(--ui-scale, 1) * clamp(28px, 5vh, 70px));
   font-weight: 800;

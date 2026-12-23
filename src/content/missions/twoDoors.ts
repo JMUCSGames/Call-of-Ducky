@@ -160,7 +160,7 @@ export const TWO_DOORS: MissionDef = {
         start: [
           spawnHostages(['hostage_1', 'hostage_2']),
           spawnEnemies('yard', (ctx) => {
-            const n = count(2, ctx.sim.players.size, ctx.sim.difficulty.countMult, 7);
+            const n = count(2, ctx.sim.playerCount, ctx.sim.difficulty.countMult, 7);
             const list: SpawnSpec[] = [];
             for (let i = 0; i < n; i++) list.push({ type: 'rifleman', at: `yard_${i + 1}` });
             if (ctx.sim.difficulty.id === 'hardmode') list[0] = { type: 'heavy', at: 'yard_1' };
@@ -201,7 +201,7 @@ export const TWO_DOORS: MissionDef = {
           slowMo(3, 0.3),
           spawnEnemies('room', (ctx) =>
             ['room_1', 'room_2', 'room_3', 'room_4']
-              .slice(0, ctx.sim.players.size >= 3 ? 4 : 3)
+              .slice(0, ctx.sim.playerCount >= 3 ? 4 : 3)
               .map((at) => ({ type: 'rifleman' as const, at, anchored: true })),
           ),
           say('Breach! Breach! Watch the hostages!', 2.5),
@@ -226,10 +226,10 @@ export const TWO_DOORS: MissionDef = {
         markers: [{ at: 'exfil', label: 'TRUCK' }],
         start: [
           spawnEnemies('counter', (ctx) => {
-            const n = count(1, ctx.sim.players.size, ctx.sim.difficulty.countMult, 5);
+            const n = count(1, ctx.sim.playerCount, ctx.sim.difficulty.countMult, 5);
             const list: SpawnSpec[] = [];
             for (let i = 0; i < n; i++) list.push({ type: 'rifleman', at: `counter_${i + 1}` });
-            if (ctx.sim.players.size >= 3) list[n - 1] = { type: 'heavy', at: `counter_${n}` };
+            if (ctx.sim.playerCount >= 3) list[n - 1] = { type: 'heavy', at: `counter_${n}` };
             return list;
           }),
           say('Enemy reinforcements coming over the walls!', 3),

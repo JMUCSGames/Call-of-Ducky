@@ -22,6 +22,9 @@ export const MOVE = {
   downedEye: 0.55,
   crawlSpeed: 1.1,
   headRadius: 0.17,
+  /** Parachute (Battle drop): fall speed and steering. */
+  chuteFall: 4.5,
+  chuteAccel: 8,
 } as const;
 
 const PITCH_LIMIT = (89 * Math.PI) / 180;
@@ -63,6 +66,8 @@ export class PlayerMotor {
   sprintBlocked = false;
   /** Downed players crawl: forced low, slow, no jumping or sprinting. */
   downed = false;
+  /** Floating down under a parachute (Battle drop); closes on landing. */
+  chute = false;
   /** Separate head hitbox (enemies, for headshots). Follows the eye height. */
   readonly headCollider: RAPIER.Collider | null = null;
   private readonly ownHead: ((c: RAPIER.Collider) => boolean) | undefined;
@@ -130,7 +135,7 @@ export class PlayerMotor {
     // Forward = (-sin, 0, -cos); right = (cos, 0, -sin).
     const wishX = (-sin * cmd.moveY + cos * cmd.moveX) * speed;
     const wishZ = (-cos * cmd.moveY - sin * cmd.moveX) * speed;
-    const accel = (s.grounded ? MOVE.groundAccel : MOVE.airAccel) * dt;
+    const accel = (s.grounded ? MOVE.groundAccel : this.chute ? MOVE.chuteAccel : MOVE.airAccel) * dt;
     s.vel.x = approach(s.vel.x, wishX, accel);
     s.vel.z = approach(s.vel.z, wishZ, accel);
 
@@ -141,6 +146,7 @@ export class PlayerMotor {
     } else {
       s.vel.y -= MOVE.gravity * dt;
     }
+    if (this.chute) s.vel.y = Math.max(s.vel.y, -MOVE.chuteFall);
 
     const desired = { x: s.vel.x * dt, y: s.vel.y * dt, z: s.vel.z * dt };
     // Thrown grenades (dynamic bodies) don't block players.
@@ -157,6 +163,7 @@ export class PlayerMotor {
       s.vel.z = moved.z / dt;
     }
     s.grounded = grounded;
+    if (grounded) this.chute = false;
 
     s.pos.x += moved.x;
     s.pos.y += moved.y;

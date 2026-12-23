@@ -194,7 +194,7 @@ export const EYE_IN_THE_SKY: MissionDef = {
         markers: [{ at: 'canyon_exit', label: 'CANYON EXIT', roles: ['ground', 'ground2'] }],
         start: [
           spawnEnemies('village', (ctx) => riflemen(ctx, 'village', scaled(ctx, 3, 8))),
-          spawnEnemies('probe', (ctx): SpawnSpec[] => riflemen(ctx, 'probe', ctx.sim.players.size >= 3 ? 3 : 2)),
+          spawnEnemies('probe', (ctx): SpawnSpec[] => riflemen(ctx, 'probe', ctx.sim.playerCount >= 3 ? 3 : 2)),
           alertTag('probe', 'start_operator'),
           say('Movement in the canyon, heading for the relay!', 3),
         ],
@@ -237,7 +237,7 @@ export const EYE_IN_THE_SKY: MissionDef = {
           every(
             15,
             custom((ctx) => {
-              const n = Math.min(4, 1 + Math.ceil(ctx.sim.players.size * ctx.sim.difficulty.countMult * 0.75));
+              const n = Math.min(4, 1 + Math.ceil(ctx.sim.playerCount * ctx.sim.difficulty.countMult * 0.75));
               spawnEnemies('counter', riflemen(ctx, 'counter', n, wave * 2)).run(ctx, false);
               alertTag('counter', 'relay_b').run(ctx, false);
               wave++;

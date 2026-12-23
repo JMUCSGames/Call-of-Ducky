@@ -29,7 +29,8 @@ export class HostageModels {
     theme: ThemeDef = THEMES.classic,
   ) {
     const toy = theme.figure === 'toy';
-    this.bodyMat = new THREE.MeshStandardMaterial({ color: theme.hostage.body, roughness: toy ? 0.35 : 0.8 });
+    const plastic = toy || theme.figure === 'brick';
+    this.bodyMat = new THREE.MeshStandardMaterial({ color: theme.hostage.body, roughness: plastic ? 0.35 : 0.8 });
     this.skinMat = toy ? this.bodyMat : new THREE.MeshStandardMaterial({ color: theme.hostage.skin, roughness: 0.9 });
   }
 

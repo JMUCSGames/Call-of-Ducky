@@ -22,6 +22,11 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 ### Playing
 
 - **Join:** press **A** or **Start** on a controller (**Enter** for keyboard + mouse). Up to 4 players.
+- **AI allies:** in missions and the arena, slots nobody joined are filled by computer teammates (labelled
+  "P3 · AI" and so on). They follow the nearest player, fight enemies that are already in the fight, and revive
+  anyone who goes down, but they never hold a mission role, don't make the missions bigger, and do 60% damage, so
+  the humans still carry it. They have no screen of their own. If every human bleeds out the mission fails, even
+  with allies standing. Turn them off in Settings → AI allies.
 - **Leave the lobby:** **View / Back / −** (Backspace on keyboard).
 - **Start:** **Start / Menu / +** (Enter on keyboard).
 - **Move:** left stick · **look** right stick · **jump** A · **crouch** B · **sprint** click left stick.
@@ -32,7 +37,7 @@ graph, sim tick, draw calls, internal resolution and live render settings.
 - **Settings:** **X** in the lobby (Tab on keyboard), or Settings in the pause menu. The player who opens it edits
   their own controls (look and aiming sensitivity, invert, stick response, dead zone, aim assist, vibration; mouse
   sensitivity on keyboard), remembered per controller model. The Game part is shared: volume, radio and menu sounds,
-  two-player split, field of view, quality (Auto / High / Balanced / Performance), dynamic resolution, HUD and menu
+  AI allies, two-player split, field of view, quality (Auto / High / Balanced / Performance), dynamic resolution, HUD and menu
   size, TV safe area (a dashed frame shows the margin while you adjust it), fullscreen and an FPS counter. Everything
   is saved in the browser.
 - **Shoot (M2):** **RT** fire · **LT** aim down sights · **X** reload · **Y** swap weapon · **RB** frag grenade ·
@@ -45,13 +50,15 @@ graph, sim tick, draw calls, internal resolution and live render settings.
   (accurate enemies, short bleed-out, friendly fire on). Each player picks their own **role** with **D-pad ▲ ▼** (↑ ↓);
   picking a role someone else has swaps you. Solo, you hold every core role.
 - **Themes:** **Y** (R on keyboard) in the lobby cycles the look and sound of the game. Gameplay is identical in all of them:
-  - **Classic:** the military look.
-  - **Toy Soldiers:** everyone is a one-color plastic army man on a little stand; cap-gun sounds.
+  - **Toy Soldiers** (the default): everyone is a one-color plastic army man on a little stand; cap-gun sounds.
   - **Paint:** paintball. Shots fly as paint balls in the shooter's color and splat the map; paint-bomb grenades.
+  - **Bricks:** blocky building-brick figures on a studded baseplate; crates are giant bricks, blasters fire studs
+    with a plastic click, and brick bombs clatter apart.
   - **Pottymouth:** tiled restroom with toilets and vanities; guns shoot poop, leave brown stains and sound like farts;
     stink bombs.
+  - **Classic:** the military look.
   The non-classic themes also tone down grim mission lines (no "executed hostages") and rename weapons. The pick is
-  saved in the browser; `?theme=classic|toy|paint|potty` preselects one.
+  saved in the browser; `?theme=toy|paint|bricks|potty|classic` preselects one.
 - **Missions:**
   - **Proving Ground** (tutorial): shooting, then shielded targets that only take damage once someone pings them,
     a revive drill (2P+), a two-person door breach (both press **X** within about half a second), then a live-fire yard.
@@ -78,6 +85,22 @@ graph, sim tick, draw calls, internal resolution and live render settings.
     from it (**A**) or restart (**Y**). Each difficulty cleared earns a star (saved in the browser).
   - Players who bleed out come back when the team completes the next objective.
 - **Arena:** survive 5 waves together. **Practice Range:** targets, unlimited ammo, no enemies.
+- **Battle:** two teams (Blue and Orange) parachute in at opposite ends of a 160 × 120 m field and fight until one
+  team has nobody standing. In the lobby each player picks a side with **D-pad ▲▼** (arrow keys). AI soldiers fill
+  both teams to 4 each (with AI allies off, only an empty side gets bots, as many as the other side has players).
+  Only your own team can revive you, and only teammates get name tags. Each base has a jeep, a tank, a mounted MG
+  and a rocket launcher; two more MGs sit on the hill in the middle.
+- **Vehicles and mounted guns** (Battle; the arena has an MG on the raised platform): walk up and press **X** (F)
+  to get in or onto the gun, **X** again to get out, **Y** (E) to switch seats. Drive with the left stick (W/S
+  throttle and brake/reverse, A/D steer) and look around with the right stick; the camera follows from behind.
+  - **Jeep:** fast, a driver and a gunner standing at a 360° MG in the back. The driver is protected; the
+    gunner can be shot. Bullets hurt it a little, explosions a lot.
+  - **Tank:** one crew member drives and aims the turret (it turns toward where you look, slowly). The cannon
+    fires an explosive shell every 3 s; hold **LT** (right mouse) to look through the gunsight. Bullets barely
+    scratch it: use grenades, the rocket launcher or another tank.
+  - **Mounted MG:** fast and accurate, turns 75° either side, overheats if you hold the trigger (HEAT on the
+    HUD). **Rocket launcher:** one big shot every 4 s. Neither can be destroyed; the sandbags are cover.
+  - Driving into an opponent hurts them; a wrecked vehicle throws everyone out and explodes.
 - **Health (Arena):** health comes back after 4 seconds without being hit. Red screen edges show low health; red arcs
   around the crosshair point at whoever is shooting you.
 - **Downed and revive:** at 0 HP you go down: you crawl with your pistol while a bleed-out timer runs. A teammate holds
@@ -101,8 +124,8 @@ graph, sim tick, draw calls, internal resolution and live render settings.
   `&dynres=1`. Run it fullscreen on the TV to check the M6 exit criteria.
 - `?debug=pads`: controller test page: detected profile, raw vs. mapped input, dead zones, rumble test (press Y).
 - `?bots=N`: adds N wandering placeholder players, to test 3–4 player split-screen with fewer controllers.
-- `?theme=classic|toy|paint|potty` picks the theme.
-- `?mode=proving-ground|two-doors|eye-in-the-sky|twin-locks|long-shot|uplink|arena|range` and `?difficulty=recruit|veteran|hardmode` preselect the lobby.
+- `?theme=toy|paint|bricks|potty|classic` picks the theme.
+- `?mode=proving-ground|two-doors|eye-in-the-sky|twin-locks|long-shot|uplink|arena|battle|range` and `?difficulty=recruit|veteran|hardmode` preselect the lobby.
 - `?debug` also has a **Missions** folder: complete the current objective, make players invulnerable, or kill all enemies.
 
 ### Building levels in Blender

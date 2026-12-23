@@ -140,9 +140,9 @@ function alarmWatch(): Condition & { readonly raised: boolean } {
 function flankers(after: number): Condition {
   let sent = false;
   return (ctx) => {
-    if (!sent && ctx.run.objectiveTime >= after && ctx.sim.players.size >= 3) {
+    if (!sent && ctx.run.objectiveTime >= after && ctx.sim.playerCount >= 3) {
       sent = true;
-      spawnEnemies('flank', (c) => riflemen(c, 'flank', c.sim.players.size >= 4 ? 3 : 2)).run(ctx, false);
+      spawnEnemies('flank', (c) => riflemen(c, 'flank', c.sim.playerCount >= 4 ? 3 : 2)).run(ctx, false);
       alertTag('flank', 'perch_base').run(ctx, false);
       ctx.sim.emit({ type: 'message', text: 'Movement near the tower: Security, they’re coming for the perch.', seconds: 3.5 });
     }
@@ -211,7 +211,7 @@ export const LONG_SHOT: MissionDef = {
           alarm.raised && ctx.sim.enemies.some((e) => e.hvt && e.alive && ctx.inVolume({ motor: e.motor } as never, 'escape')) ? 'A target got out of the north gate.' : null,
         onComplete: [
           custom((ctx, resume) => {
-            if (ctx.sim.players.size === 1) return;
+            if (ctx.sim.playerCount === 1) return;
             // Swap rifles: the Spotter takes the shots, the Sniper runs.
             for (const p of ctx.withRole('sniper')) ctx.sim.setLoadout(p, SPOTTER);
             for (const p of ctx.withRole('spotter')) ctx.sim.setLoadout(p, SNIPER);
