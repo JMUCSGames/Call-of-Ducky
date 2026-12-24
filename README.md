@@ -103,6 +103,22 @@ graph, sim tick, draw calls, internal resolution and live render settings.
   both teams to 4 each (with AI allies off, only an empty side gets bots, as many as the other side has players).
   Only your own team can revive you, and only teammates get name tags. Each base has a jeep, a tank, a mounted MG
   and a rocket launcher; two more MGs sit on the hill in the middle.
+- **Level Creator:** pick **Level Creator** in the lobby's mode list and press Start. You build on a plate (Small,
+  Medium or Large) from a palette of pieces: crates, low walls, walls, doorways, window walls, pillars, floor tiles,
+  platforms, ramps and rocks, plus player starts, enemy spawns, ammo crates, healing bombs, the two Battle bases, jeeps,
+  tanks, mounted guns and rocket launchers. Pieces stack on top of each other.
+  - Controller: left stick moves, right stick turns the camera, **LT / RT** zoom, **LB / RB** pick a piece,
+    **A** places (hold **A** and move to draw a row of walls or a floor of tiles), **X** erases, **Y** turns 45°,
+    **D-pad ◀▶** paints the piece a color, **D-pad ▲▼** raises it (for roofs and bridges), **B** undoes, **View** redoes,
+    **Start** opens the menu. Everyone who joined can build at once.
+  - Keyboard and mouse: point and click to place (drag to draw), right-click erases, WASD moves, arrow keys turn the
+    camera, wheel zooms, Q / E pick a piece, R turns, C paints, [ ] raise, Z undoes (Ctrl+Shift+Z redoes), Esc opens the menu.
+  - The menu: test it as an Arena or a Battle (you come back to the editor afterwards), rename it, change its size,
+    choose whether it shows up in the lobby as an Arena, a Battle or both, start a new level, open another, delete it,
+    or save a copy to a file and load one back (to share levels).
+  - Levels save in the browser as you build. A level shows up in the lobby's mode list ("Mighty Bunker · Arena") once
+    it's ready: the Arena needs at least one enemy spawn, Battle needs both bases. Without player starts, players begin
+    near the south edge. Jeeps and tanks belong to the nearest base; mounted guns and rocket launchers are anyone's.
 - **Vehicles and mounted guns** (Battle; the arena has an MG on the raised platform): walk up and press **X** (F)
   to get in or onto the gun, **X** again to get out, **Y** (E) to switch seats. Drive with the left stick (W/S
   throttle and brake/reverse, A/D steer) and look around with the right stick; the camera follows from behind.

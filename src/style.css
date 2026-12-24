@@ -836,3 +836,53 @@ body {
 }
 .bench-report.pass { box-shadow: 0 0 0 3px #2bb673; }
 .bench-report.fail { box-shadow: 0 0 0 3px #e8453c; }
+
+/* ---- Level Creator ---- */
+.editor-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: #f2f4f8;
+  font-size: calc(var(--ui-scale, 1) * clamp(12px, 1.8vh, 24px));
+  --pad: calc(var(--safe, 0.05) * 100vh + 1vh);
+}
+.editor-hud > div { position: absolute; background: rgba(10, 12, 16, 0.72); border-radius: 0.6em; padding: 0.5em 0.8em; }
+.editor-hud .top { top: var(--pad); left: var(--pad); }
+.editor-hud .top .name { font-size: 1.5em; font-weight: 800; letter-spacing: 0.02em; }
+.editor-hud .top .sub { opacity: 0.75; font-size: 0.85em; }
+.editor-hud .bad { color: #ff8a8d; }
+.editor-hud .modes { top: var(--pad); right: var(--pad); text-align: right; max-width: 40vw; }
+.editor-hud .modes:empty { display: none; }
+.editor-hud .mode.ok b { color: #7ef09a; }
+.editor-hud .mode.todo b { color: #f3d36b; }
+.editor-hud .palette {
+  top: calc(var(--pad) + 4.6em);
+  left: var(--pad);
+  max-height: calc(100vh - 2 * var(--pad) - 13em);
+  overflow: hidden;
+  min-width: 10em;
+}
+.editor-hud .palette .cat { font-size: 0.7em; letter-spacing: 0.18em; text-transform: uppercase; opacity: 0.6; margin: 0.6em 0 0.15em; }
+.editor-hud .palette .cat:first-child { margin-top: 0; }
+.editor-hud .palette .pc { padding: 0.08em 0.5em; border-radius: 0.35em; }
+.editor-hud .palette .pc.sel { background: #f3c623; color: #111; font-weight: 700; }
+.editor-hud .current { bottom: calc(var(--pad) + 3.6em); left: 50%; transform: translateX(-50%); text-align: center; white-space: nowrap; }
+.editor-hud .current span { opacity: 0.75; }
+.editor-hud .keys { bottom: var(--pad); left: 50%; transform: translateX(-50%); text-align: center; font-size: 0.8em; white-space: nowrap; opacity: 0.9; }
+.editor-hud .keys b { background: rgba(255, 255, 255, 0.16); padding: 0 0.35em; border-radius: 0.3em; }
+.editor-hud .toast { top: 30%; left: 50%; transform: translateX(-50%); font-weight: 700; font-size: 1.2em; }
+.rename-input {
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  top: 20%;
+  transform: translateX(-50%);
+  font: inherit;
+  font-size: calc(var(--ui-scale, 1) * clamp(18px, 3vh, 40px));
+  padding: 0.4em 0.7em;
+  border-radius: 0.4em;
+  border: 3px solid #f3c623;
+  background: #111;
+  color: #fff;
+  width: min(80vw, 18em);
+}

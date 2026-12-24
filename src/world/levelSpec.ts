@@ -52,8 +52,11 @@ function transform(p: V3, r: V3 = [0, 0, 0]): { pos: THREE.Vector3; q: THREE.Qua
   return { pos: new THREE.Vector3(...p), q: new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0] * DEG, r[1] * DEG, r[2] * DEG)) };
 }
 
+/** An ammo crate's center height: on the ground unless its point is given higher up (a crate on a tower). */
+const crateY = (p: V3) => Math.max(CRATE_SIZE[1] / 2, p[1]);
+
 function allBlocks(spec: LevelSpec): BlockSpec[] {
-  return [...spec.blocks, ...(spec.ammoCrates ?? []).map((p): BlockSpec => ({ p: [p[0], CRATE_SIZE[1] / 2, p[2]], s: CRATE_SIZE, c: 'ammo' }))];
+  return [...spec.blocks, ...(spec.ammoCrates ?? []).map((p): BlockSpec => ({ p: [p[0], crateY(p), p[2]], s: CRATE_SIZE, c: 'ammo' }))];
 }
 
 function box(p: V3, s: V3, r: V3 = [0, 0, 0]): LevelBox {
@@ -252,7 +255,7 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
   const bandMat = new THREE.MeshStandardMaterial({ color: 0xe8c547, roughness: 0.6 });
   for (const c of spec.ammoCrates ?? []) {
     const band = new THREE.Mesh(new THREE.BoxGeometry(CRATE_SIZE[0] + 0.02, 0.12, CRATE_SIZE[2] + 0.02), bandMat);
-    band.position.set(c[0], CRATE_SIZE[1] / 2 + 0.1, c[2]);
+    band.position.set(c[0], crateY(c) + 0.1, c[2]);
     root.add(band);
   }
   const doors = new Map<string, THREE.Mesh>();

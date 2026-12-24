@@ -28,7 +28,7 @@ import type { Renderer } from './render/renderer';
 import { Hud, type HudMarker, type HudPlayer } from './ui/hud';
 import { LobbyScreen, MenuScreen, PauseScreen, ResultsScreen } from './ui/screens';
 import { QUALITY_NAMES, loadGameSettings, saveGameSettings, type GameSettings } from './ui/gameSettings';
-import { Menu, type MenuNav, type MenuResult } from './ui/menu';
+import { Menu, type MenuItem, type MenuNav, type MenuResult } from './ui/menu';
 import { settingsMenu } from './ui/settingsMenu';
 import { loadInputSettings, saveInputSettings } from './input/settings';
 import { DynamicResolution } from './render/dynamicResolution';
@@ -39,23 +39,47 @@ import { BATTLE, TEAMS } from './game/battle';
 import { shotWeapon } from './content/vehicles';
 import { buildLevelData, buildLevelVisuals, disposeLevelVisuals, type LevelSpec, type LevelVisuals } from './world/levelSpec';
 import type { LevelData } from './world/level';
+import { LevelEditor, type EditorInput, type EditorKeys } from './editor/levelEditor';
+import { SIZES, SIZE_ORDER, deleteLevel, levelName, loadLevels, newLevel, parseLevel, problems, saveLevel, toLevelSpec, type CustomLevel } from './world/customLevel';
 import { LOOK_FIELDS, loadLook, lookValues, saveLook, type Look, type LookValues } from './content/looks';
 import { CharacterPreview } from './render/characterPreview';
 import { playerFinish } from './render/character';
 import { PET_REVIVER_BASE, PET_SPECS } from './game/pet';
 
-type State = 'lobby' | 'playing' | 'paused' | 'results';
+type State = 'lobby' | 'playing' | 'paused' | 'results' | 'editor';
 
 const FIRE_MODE_LABEL = { auto: 'AUTO', semi: 'SEMI', pump: 'PUMP', bolt: 'BOLT', tool: 'TOOL' } as const;
 
 /** What the lobby can start: LB/RB picks the mode, LT/RT the difficulty. */
 interface ModeDef {
-  kind: 'mission' | 'arena' | 'battle' | 'range';
+  kind: 'mission' | 'arena' | 'battle' | 'range' | 'editor';
   id: string;
   name: string;
   detail: string;
   level: LevelSpec;
   mission?: MissionDef;
+  /** A level made in the Level Creator. */
+  custom?: CustomLevel;
+}
+
+const EDITOR_MODE: ModeDef = {
+  kind: 'editor',
+  id: 'editor',
+  name: 'Level Creator',
+  detail: 'Build your own level, then play it as an Arena or a Battle. Press Start to open it.',
+  level: toLevelSpec(newLevel('New level')),
+};
+
+/** A saved level as a lobby mode. */
+function customMode(l: CustomLevel, kind: 'arena' | 'battle'): ModeDef {
+  return {
+    kind,
+    id: `custom:${l.id}:${kind}`,
+    name: `${l.name} · ${kind === 'arena' ? 'Arena' : 'Battle'}`,
+    detail: kind === 'arena' ? 'Your level: survive 5 waves together.' : 'Your level: two teams, last team standing wins.',
+    level: toLevelSpec(l),
+    custom: l,
+  };
 }
 
 const MODES: ModeDef[] = [
@@ -127,6 +151,18 @@ export class App {
   private readonly commands = new Map<number, PlayerCommand>();
   /** AI allies in this run, by slot (the slots nobody joined). */
   private readonly allies = new Map<number, AllyBrain>();
+  /** Lobby modes: built-in, the Level Creator, saved levels. */
+  private modes: ModeDef[] = this.listModes();
+  /** Level Creator (made the first time it opens). */
+  private editor: LevelEditor | null = null;
+  private editorLevel: CustomLevel | null = null;
+  /** An edit is waiting to be rebuilt and saved (batched while drawing). */
+  private editorPending = false;
+  private editorWait = 0;
+  private lastPointer: { x: number; y: number } | null = null;
+  private renameInput: HTMLInputElement | null = null;
+  /** Playing a level straight from the Level Creator (back to it afterwards). */
+  private testMode: ModeDef | null = null;
   /** Each player slot's character look (Settings → Character, saved per slot). */
   private readonly looks: Look[] = Array.from({ length: MAX_PLAYERS }, (_, i) => loadLook(i));
   private readonly preview = new CharacterPreview();
@@ -186,7 +222,7 @@ export class App {
     // (?mode=recruit|veteran|hardmode still means the arena on that difficulty.)
     const modeParam = params.get('mode') ?? '';
     const asDiff = DIFFICULTY_ORDER.indexOf(modeParam as never);
-    const pick = asDiff >= 0 ? MODES.findIndex((m) => m.kind === 'arena') : MODES.findIndex((m) => m.id === modeParam);
+    const pick = asDiff >= 0 ? this.modes.findIndex((m) => m.kind === 'arena') : this.modes.findIndex((m) => m.id === modeParam);
     if (pick >= 0) this.modeIndex = pick;
     const diff = DIFFICULTY_ORDER.indexOf((params.get('difficulty') ?? '') as never);
     if (diff >= 0 || asDiff >= 0) this.diffIndex = diff >= 0 ? diff : asDiff;
@@ -224,7 +260,26 @@ export class App {
   }
 
   private get mode(): ModeDef {
-    return MODES[this.modeIndex]!;
+    return this.testMode ?? this.modes[this.modeIndex]!;
+  }
+
+  /** Built-in modes, the Level Creator, then saved levels (each mode they're ready for). */
+  private listModes(): ModeDef[] {
+    const custom: ModeDef[] = [];
+    for (const l of loadLevels()) {
+      const p = problems(l);
+      if (l.modes.arena && p.arena.length === 0) custom.push(customMode(l, 'arena'));
+      if (l.modes.battle && p.battle.length === 0) custom.push(customMode(l, 'battle'));
+    }
+    return [...MODES, EDITOR_MODE, ...custom];
+  }
+
+  /** Re-read saved levels into the lobby list, keeping the selection (or picking `selectId`). */
+  private refreshModes(selectId?: string): void {
+    const keep = selectId ?? this.modes[this.modeIndex]?.id;
+    this.modes = this.listModes();
+    const i = this.modes.findIndex((m) => m.id === keep);
+    this.modeIndex = i >= 0 ? i : Math.min(this.modeIndex, this.modes.length - 1);
   }
 
   private get theme(): ThemeDef {
@@ -302,6 +357,7 @@ export class App {
     if (!this.sfx.running && [...this.pads.pads.values()].some((p) => p.anyJustPressed())) this.sfx.resume();
     if (this.state === 'lobby') this.updateLobby(dt);
     else if (this.state === 'results') this.updateResults();
+    else if (this.state === 'editor') this.updateEditor(dt);
     else this.updateInGame(dt);
   }
 
@@ -323,6 +379,8 @@ export class App {
     if (this.state === 'lobby') {
       this.renderLobbyBackdrop();
       this.renderCharacterPreview(frameSeconds);
+    } else if (this.state === 'editor') {
+      this.editor?.render(this.renderer.gl, this.renderer.canvas.clientWidth, this.renderer.canvas.clientHeight);
     } else {
       this.view.sync(this.sim, alpha, frameSeconds);
       for (const e of this.frameEvents) this.handleEvent(e);
@@ -346,7 +404,7 @@ export class App {
     const players = Math.max(1, Math.min(4, Number(params.get('bench')) || 4));
     for (const s of [...this.slots.active]) this.slots.leave(s.index);
     for (let i = 0; i < players; i++) this.addBot();
-    this.modeIndex = MODES.findIndex((m) => m.kind === 'arena');
+    this.modeIndex = this.modes.findIndex((m) => m.kind === 'arena');
     if (!params.has('difficulty')) this.diffIndex = DIFFICULTY_ORDER.indexOf('hardmode');
     if (params.get('dynres') !== '1') {
       this.settings.dynamicResolution = false;
@@ -420,7 +478,8 @@ export class App {
       s.source instanceof PadSource ? !!s.source.pad?.justPressed(Btn.Start) : s.source.confirmPressed(),
     );
     if (startPressed) {
-      this.startMission();
+      if (this.mode.kind === 'editor') this.openEditor(loadLevels()[0] ?? null);
+      else this.startMission();
       return;
     }
 
@@ -440,7 +499,7 @@ export class App {
     for (const s of pickers) {
       const dir = s.source.cyclePressed();
       if (dir) {
-        this.modeIndex = (this.modeIndex + dir + MODES.length) % MODES.length;
+        this.modeIndex = (this.modeIndex + dir + this.modes.length) % this.modes.length;
         this.useLevel(this.mode.level);
       }
       const d = s.source.difficultyPressed();
@@ -483,12 +542,12 @@ export class App {
         this.sfx.running,
         {
           name: this.mode.name,
-          detail: soften(this.theme, this.mode.kind === 'range' ? this.mode.detail : `${this.mode.detail} ${DIFFICULTY_DETAIL[this.difficulty.id]}`),
+          detail: soften(this.theme, this.mode.kind === 'range' || this.mode.kind === 'editor' ? this.mode.detail : `${this.mode.detail} ${DIFFICULTY_DETAIL[this.difficulty.id]}`),
           prev: pad ? glyph(pad.profile.kind, Btn.LB) : 'Q',
           next: pad ? glyph(pad.profile.kind, Btn.RB) : 'E',
           stars: this.mode.mission ? this.progress.starText(this.mode.id) : '',
           difficulty:
-            this.mode.kind === 'range'
+            this.mode.kind === 'range' || this.mode.kind === 'editor'
               ? null
               : {
                   name: this.difficulty.name,
@@ -498,7 +557,7 @@ export class App {
                 },
           theme: { name: this.theme.name, blurb: this.theme.blurb, key: pad ? glyph(pad.profile.kind, Btn.North) : 'R' },
           settingsKey: pad ? glyph(pad.profile.kind, Btn.West) : 'Tab',
-          allies: this.settings.allies && this.mode.kind !== 'range' && this.mode.kind !== 'battle' && humans.length > 0,
+          allies: this.settings.allies && this.mode.kind !== 'range' && this.mode.kind !== 'battle' && this.mode.kind !== 'editor' && humans.length > 0,
         },
         this.lobbyRoleCards(),
       );
@@ -650,6 +709,12 @@ export class App {
     // Pads that left during the mission free their slots now.
     for (const slot of this.slots.disconnected) this.slots.leave(slot.index);
     this.lobbySignature = '';
+    // A test run from the Level Creator goes back to it.
+    if (this.testMode && this.editorLevel) {
+      this.testMode = null;
+      this.openEditor(this.editorLevel);
+      return;
+    }
     this.setState('lobby');
   }
 
@@ -720,6 +785,14 @@ export class App {
       this.menuActor = slot;
       result = top.menu.nav(nav);
       changeDir = nav.dx || 1;
+    }
+    // The Level Creator takes the keyboard even if it never joined.
+    if (this.state === 'editor' && top.owner === null && !this.slots.active.some((s) => s.source === this.kbm)) {
+      const nav = this.kbm.menuNav();
+      if (!result) {
+        result = top.menu.nav(nav);
+        changeDir = nav.dx || 1;
+      }
     }
     switch (result) {
       case 'moved':
@@ -812,7 +885,7 @@ export class App {
           this.pushMenu(
             new Menu('LEAVE THE MISSION?', [
               { label: 'Keep playing', activate: () => this.popMenu() },
-              { label: 'Leave to the lobby', activate: () => this.endMission(), hint: 'Progress in this run is lost.' },
+              { label: this.testMode ? 'Back to the Level Creator' : 'Leave to the lobby', activate: () => this.endMission(), hint: 'Progress in this run is lost.' },
             ]),
             null,
           ),
@@ -1008,6 +1081,357 @@ export class App {
       this.results.render({ title: won ? 'ARENA CLEARED' : 'MISSION FAILED', won, summary, rows, hints: `<b>${a}</b> play again · <b>${back}</b> back to the lobby`, killsLabel: this.theme.words.kills });
     }
     this.setState('results');
+  }
+
+  // ---------------------------------------------------------------- level creator
+
+  /** Open the Level Creator on a level (null: a new one). */
+  private openEditor(level: CustomLevel | null): void {
+    this.flushEditor();
+    const l = level ?? newLevel(levelName(Math.floor(Math.random() * 144)));
+    if (!level) saveLevel(l);
+    this.editorLevel = l;
+    this.editorPending = false;
+    this.editor ??= new LevelEditor(this.scene, () => {
+      if (!this.editorPending) this.editorWait = 0;
+      this.editorPending = true;
+    });
+    this.closeMenus();
+    this.useLevel(toLevelSpec(l));
+    this.editor.open(l);
+    this.kbm.freeCursor = true;
+    this.lastPointer = null;
+    this.setState('editor');
+  }
+
+  /** Rebuild the level's look and save it (edits are batched so drawing stays smooth). */
+  private flushEditor(): void {
+    if (!this.editorPending || !this.editorLevel || !this.editor) return;
+    this.editorPending = false;
+    this.useLevel(toLevelSpec(this.editorLevel));
+    this.editor.saveFailed = !saveLevel(this.editorLevel);
+  }
+
+  private closeEditor(): void {
+    this.flushEditor();
+    this.editor?.close();
+    this.kbm.freeCursor = false;
+    const l = this.editorLevel;
+    const ready = l ? this.listModes().find((m) => m.custom?.id === l.id) : undefined;
+    this.refreshModes(ready?.id ?? 'editor');
+    this.useLevel(this.mode.level);
+    this.lobbySignature = '';
+    this.setState('lobby');
+  }
+
+  private updateEditor(dt: number): void {
+    const ed = this.editor;
+    if (!ed || !this.editorLevel) return;
+    if (this.editorPending && (this.editorWait += dt) > 0.12) this.flushEditor();
+    if (this.renameInput) return;
+    if (this.menus.length > 0) {
+      this.driveMenus();
+      return;
+    }
+    const { input, menu } = this.editorInput();
+    if (menu) {
+      this.openEditorMenu();
+      return;
+    }
+    ed.update(dt, input, this.editorKeys());
+  }
+
+  /** Everyone joined can build at once: sticks and buttons add up. */
+  private editorInput(): { input: EditorInput; menu: boolean } {
+    const i: EditorInput = {
+      move: { x: 0, y: 0 },
+      orbit: { x: 0, y: 0 },
+      zoom: 0,
+      zoomSteps: 0,
+      place: false,
+      placePressed: false,
+      erase: false,
+      erasePressed: false,
+      rotate: 0,
+      piece: 0,
+      color: 0,
+      lift: 0,
+      undo: false,
+      redo: false,
+      pointer: null,
+      pointerMoved: false,
+    };
+    let menu = false;
+    const dz = (v: number) => (Math.abs(v) < 0.2 ? 0 : (v - Math.sign(v) * 0.2) / 0.8);
+    for (const s of this.slots.active) {
+      const pad = s.source instanceof PadSource ? s.source.pad : null;
+      if (!pad) continue;
+      const l = pad.stick('left');
+      const r = pad.stick('right');
+      i.move.x += dz(l.x);
+      i.move.y -= dz(l.y);
+      i.orbit.x += dz(r.x);
+      i.orbit.y -= dz(r.y);
+      i.zoom += (pad.held(Btn.LT) ? 1 : 0) - (pad.held(Btn.RT) ? 1 : 0);
+      i.place ||= pad.held(Btn.South);
+      i.placePressed ||= pad.justPressed(Btn.South);
+      i.erase ||= pad.held(Btn.West);
+      i.erasePressed ||= pad.justPressed(Btn.West);
+      if (pad.justPressed(Btn.North)) i.rotate = 1;
+      if (pad.justPressed(Btn.LB)) i.piece = -1;
+      if (pad.justPressed(Btn.RB)) i.piece = 1;
+      if (pad.justPressed(Btn.Left)) i.color = -1;
+      if (pad.justPressed(Btn.Right)) i.color = 1;
+      if (pad.justPressed(Btn.Up)) i.lift = 1;
+      if (pad.justPressed(Btn.Down)) i.lift = -1;
+      i.undo ||= pad.justPressed(Btn.East);
+      i.redo ||= pad.justPressed(Btn.Back);
+      menu ||= pad.justPressed(Btn.Start);
+    }
+    // Keyboard and mouse work whether or not they joined.
+    const k = this.kbm;
+    const ctrl = k.held('ControlLeft') || k.held('ControlRight') || k.held('MetaLeft') || k.held('MetaRight');
+    const shift = k.held('ShiftLeft') || k.held('ShiftRight');
+    i.move.x += (k.held('KeyD') ? 1 : 0) - (k.held('KeyA') ? 1 : 0);
+    i.move.y += (k.held('KeyW') ? 1 : 0) - (k.held('KeyS') ? 1 : 0);
+    i.orbit.x += (k.held('ArrowRight') ? 1 : 0) - (k.held('ArrowLeft') ? 1 : 0);
+    i.orbit.y += (k.held('ArrowUp') ? 1 : 0) - (k.held('ArrowDown') ? 1 : 0);
+    i.zoom += (k.held('Minus') ? 1 : 0) - (k.held('Equal') ? 1 : 0);
+    i.zoomSteps = k.wheel;
+    k.wheel = 0;
+    i.place ||= k.mouseHeld(0) || k.held('Space');
+    i.placePressed ||= k.mousePressed(0) || k.pressed('Space');
+    i.erase ||= k.mouseHeld(2) || k.held('KeyX') || k.held('Delete');
+    i.erasePressed ||= k.mousePressed(2) || k.pressed('KeyX') || k.pressed('Delete');
+    if (k.pressed('KeyR')) i.rotate = shift ? -1 : 1;
+    if (k.pressed('KeyQ')) i.piece = -1;
+    if (k.pressed('KeyE')) i.piece = 1;
+    if (k.pressed('KeyC')) i.color = shift ? -1 : 1;
+    if (k.pressed('PageUp') || k.pressed('BracketRight')) i.lift = 1;
+    if (k.pressed('PageDown') || k.pressed('BracketLeft')) i.lift = -1;
+    if (k.pressed('KeyZ')) {
+      if (ctrl && shift) i.redo = true;
+      else i.undo = true;
+    }
+    if (k.pressed('KeyY') && ctrl) i.redo = true;
+    menu ||= k.pressed('Escape') || k.pressed('Tab');
+    i.pointer = k.pointer;
+    const p = k.pointer;
+    i.pointerMoved = !!p && (!this.lastPointer || Math.abs(p.x - this.lastPointer.x) + Math.abs(p.y - this.lastPointer.y) > 0.002);
+    this.lastPointer = p ? { ...p } : null;
+    if (k.mousePressed(0) || k.mousePressed(2)) i.pointerMoved = !!p;
+    return { input: i, menu };
+  }
+
+  private editorKeys(): EditorKeys {
+    const first = this.slots.active.find((s) => s.source instanceof PadSource);
+    const pad = first?.source instanceof PadSource ? first.source.pad : null;
+    if (!pad) {
+      return { place: 'Click', erase: 'Right-click', rotate: 'R', piece: 'Q E', color: 'C', lift: '[ ]', undo: 'Z', menu: 'Esc', move: 'WASD', camera: '← → ↑ ↓', zoom: 'Wheel' };
+    }
+    const g = (b: Btn) => glyph(pad.profile.kind, b);
+    return {
+      place: g(Btn.South),
+      erase: g(Btn.West),
+      rotate: g(Btn.North),
+      piece: `${g(Btn.LB)} ${g(Btn.RB)}`,
+      color: 'D-pad ◀▶',
+      lift: 'D-pad ▲▼',
+      undo: g(Btn.East),
+      menu: g(Btn.Start),
+      move: 'Left stick',
+      camera: 'Right stick',
+      zoom: `${g(Btn.LT)} ${g(Btn.RT)}`,
+    };
+  }
+
+  /** Try the level now (back to the editor afterwards). */
+  private testLevel(kind: 'arena' | 'battle'): void {
+    const l = this.editorLevel;
+    if (!l) return;
+    const todo = problems(l)[kind];
+    if (todo.length) {
+      this.menuNote = `Not ready for ${kind === 'arena' ? 'Arena' : 'Battle'} yet: ${todo.join(', ').toLowerCase()}.`;
+      this.renderMenu();
+      return;
+    }
+    if (this.slots.active.length === 0) {
+      this.menuNote = 'Join first: press A or Start on a controller (Enter for keyboard) back in the lobby.';
+      this.renderMenu();
+      return;
+    }
+    this.flushEditor();
+    this.closeMenus();
+    this.editor?.close();
+    this.kbm.freeCursor = false;
+    this.testMode = customMode(l, kind);
+    this.startMission();
+  }
+
+  private openEditorMenu(): void {
+    const l = this.editorLevel!;
+    const ed = this.editor!;
+    const onOff = (v: boolean) => (v ? 'Yes' : 'No');
+    const changed = () => ed.settingsChanged();
+    const p = problems(l);
+    const ready = (list: string[]) => (list.length ? `Still needs: ${list.join(', ').toLowerCase()}.` : 'Ready to play.');
+    const items: MenuItem[] = [
+      { label: 'Keep building', activate: () => this.popMenu() },
+      { section: 'Try it', label: 'Test as Arena', activate: () => this.testLevel('arena'), hint: `Survive waves from your enemy spawns. ${ready(p.arena)}` },
+      { label: 'Test as Battle', activate: () => this.testLevel('battle'), hint: `Two teams drop in at your bases. ${ready(p.battle)}` },
+      {
+        section: 'This level',
+        label: 'Name',
+        value: () => l.name,
+        change: () => {
+          l.name = levelName(Math.floor(Math.random() * 144));
+          changed();
+        },
+        activate: () => this.renameLevel(),
+        hint: 'Left / right for a random name. With a keyboard, press Enter to type one.',
+      },
+      {
+        label: 'Size',
+        value: () => SIZES[l.size].name,
+        change: (d) => {
+          l.size = SIZE_ORDER[(SIZE_ORDER.indexOf(l.size) + d + SIZE_ORDER.length) % SIZE_ORDER.length]!;
+          changed();
+        },
+        hint: 'Pieces off a smaller plate are kept, but left out of the level until it grows again.',
+      },
+      {
+        label: 'In the lobby as Arena',
+        value: () => onOff(l.modes.arena),
+        change: () => {
+          l.modes.arena = !l.modes.arena;
+          changed();
+        },
+        hint: 'Shows up in the lobby’s mode list once it’s ready.',
+      },
+      {
+        label: 'In the lobby as Battle',
+        value: () => onOff(l.modes.battle),
+        change: () => {
+          l.modes.battle = !l.modes.battle;
+          changed();
+        },
+        hint: 'Shows up in the lobby’s mode list once it’s ready.',
+      },
+      { section: 'Levels', label: 'New level', activate: () => this.openEditor(null), hint: 'This one is already saved.' },
+      { label: 'Open another level…', activate: () => this.pushMenu(this.levelListMenu(), null) },
+      {
+        label: 'Delete this level',
+        activate: () =>
+          this.pushMenu(
+            new Menu(`DELETE “${l.name.toUpperCase()}”?`, [
+              { label: 'Keep it', activate: () => this.popMenu() },
+              {
+                label: 'Delete it',
+                activate: () => {
+                  this.editorPending = false;
+                  deleteLevel(l.id);
+                  this.editorLevel = null;
+                  this.closeEditor();
+                },
+                hint: 'It can’t be brought back (unless you saved a copy to a file).',
+              },
+            ]),
+            null,
+          ),
+      },
+      { label: 'Save a copy to a file', activate: () => this.exportLevel(l), hint: 'Downloads a .json file you can share or load later.' },
+      { label: 'Load a level from a file', activate: () => this.importLevel(), hint: 'Keyboard or mouse only (browsers only open files from them).' },
+      { label: 'Exit to the lobby', activate: () => this.closeEditor(), hint: 'Your level is saved in this browser.' },
+    ];
+    this.pushMenu(new Menu('LEVEL CREATOR', items), null);
+  }
+
+  private levelListMenu(): Menu {
+    const current = this.editorLevel?.id;
+    this.flushEditor();
+    const items: MenuItem[] = loadLevels().map((l) => ({
+      label: l.id === current ? `${l.name} (open now)` : l.name,
+      value: () => `${l.items.length} pieces`,
+      activate: () => (l.id === current ? this.closeMenus() : this.openEditor(l)),
+    }));
+    items.push({ label: 'Back', activate: () => this.popMenu() });
+    return new Menu('OPEN A LEVEL', items);
+  }
+
+  /** Type a name (keyboard): a text box over the menu; Enter keeps it, Esc cancels. */
+  private renameLevel(): void {
+    const l = this.editorLevel;
+    if (!l || this.renameInput) return;
+    const input = document.createElement('input');
+    input.className = 'rename-input';
+    input.maxLength = 32;
+    input.value = l.name;
+    input.setAttribute('aria-label', 'Level name');
+    let done = false;
+    const finish = (keep: boolean) => {
+      if (done) return;
+      done = true;
+      const name = input.value.trim();
+      if (keep && name) {
+        l.name = name.slice(0, 32);
+        this.editor?.settingsChanged();
+      }
+      input.remove();
+      this.renameInput = null;
+      this.menuScreen.invalidate();
+      this.renderMenu();
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') finish(true);
+      else if (e.key === 'Escape') finish(false);
+    });
+    input.addEventListener('blur', () => finish(true));
+    document.getElementById('app')!.append(input);
+    this.renameInput = input;
+    input.focus();
+    input.select();
+  }
+
+  private exportLevel(l: CustomLevel): void {
+    this.flushEditor();
+    const blob = new Blob([JSON.stringify(l, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${l.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase() || 'level'}.level.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    this.menuNote = `Saved “${a.download}” to your downloads.`;
+  }
+
+  private importLevel(): void {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.addEventListener('change', () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      void file.text().then((text) => {
+        let parsed: CustomLevel | null = null;
+        try {
+          parsed = parseLevel(JSON.parse(text));
+        } catch {
+          parsed = null;
+        }
+        if (!parsed) {
+          this.menuNote = 'That file isn’t a level from the Level Creator.';
+          this.renderMenu();
+          return;
+        }
+        // A fresh id, so loading never overwrites a level already here.
+        const l: CustomLevel = { ...parsed, id: newLevel('').id, updated: Date.now() };
+        saveLevel(l);
+        this.flushEditor();
+        this.openEditor(l);
+        this.editor?.say(`Loaded “${l.name}”`);
+      });
+    });
+    input.click();
   }
 
   private updateResults(): void {

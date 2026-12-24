@@ -207,6 +207,14 @@ export class KeyboardMouseSource implements InputSource {
   private mouseDX = 0;
   private mouseDY = 0;
   private mouseButtons = 0;
+  /** Level creator: the mouse is a normal pointer (no pointer lock). */
+  freeCursor = false;
+  /** Pointer position over the canvas, 0..1 from the top left, or null when it's off the canvas. */
+  pointer: { x: number; y: number } | null = null;
+  /** Wheel steps since the editor last read them (positive = toward you). */
+  wheel = 0;
+  /** Mouse buttons pressed this frame (bit per button). */
+  private clicked = 0;
 
   constructor(target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -222,8 +230,22 @@ export class KeyboardMouseSource implements InputSource {
     window.addEventListener('blur', () => this.down.clear());
     target.addEventListener('mousedown', (e) => {
       this.mouseButtons |= 1 << e.button;
-      if (document.pointerLockElement !== target) void target.requestPointerLock?.();
+      this.clicked |= 1 << e.button;
+      if (!this.freeCursor && document.pointerLockElement !== target) void target.requestPointerLock?.();
     });
+    target.addEventListener('contextmenu', (e) => {
+      if (this.freeCursor) e.preventDefault();
+    });
+    target.addEventListener('wheel', (e) => {
+      if (!this.freeCursor) return;
+      e.preventDefault();
+      this.wheel += Math.sign(e.deltaY);
+    }, { passive: false });
+    target.addEventListener('pointermove', (e) => {
+      const r = target.getBoundingClientRect();
+      this.pointer = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+    });
+    target.addEventListener('pointerleave', () => (this.pointer = null));
     window.addEventListener('mouseup', (e) => (this.mouseButtons &= ~(1 << e.button)));
     window.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement !== target) return;
@@ -235,6 +257,26 @@ export class KeyboardMouseSource implements InputSource {
   /** Call at the end of each rendered frame so "just pressed" lasts one frame. */
   endFrame(): void {
     this.justDown.clear();
+    this.clicked = 0;
+  }
+
+  /** Key held (KeyboardEvent.code). */
+  held(code: string): boolean {
+    return this.down.has(code);
+  }
+
+  /** Key pressed this frame. */
+  pressed(code: string): boolean {
+    return this.justDown.has(code);
+  }
+
+  /** Mouse button held / pressed this frame (0 left, 1 middle, 2 right). */
+  mouseHeld(button: number): boolean {
+    return (this.mouseButtons & (1 << button)) !== 0;
+  }
+
+  mousePressed(button: number): boolean {
+    return (this.clicked & (1 << button)) !== 0;
   }
 
   command(_dt: number, s: InputSettings): PlayerCommand {
