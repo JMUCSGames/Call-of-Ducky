@@ -718,6 +718,8 @@ export class App {
 
   private endMission(): void {
     this.removePlayers();
+    // The lobby and the Level Creator draw the same scene: don't leave tanks and enemies standing in it.
+    this.view.reset();
     // Pads that left during the mission free their slots now.
     for (const slot of this.slots.disconnected) this.slots.leave(slot.index);
     this.lobbySignature = '';
