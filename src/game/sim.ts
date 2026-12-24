@@ -30,6 +30,7 @@ import { Vehicle, wrap } from './vehicle';
 import { BATTLE, Battle } from './battle';
 import { PET, PET_REVIVER_BASE, Pet, type PetMode } from './pet';
 import { HEAL_BOMB, inCloud, type HealCloud, type PowerUp } from './powerups';
+import { BUILD, BUILD_SHAPES, Building, type BrickBlock, type PlayerBuild } from './building';
 import type { PetId } from '../content/looks';
 
 export type SimMode = 'range' | 'arena' | 'mission' | 'battle';
@@ -81,6 +82,9 @@ export interface SimPlayer {
   healBombs: number;
   /** Service animal, if they brought one. */
   pet: Pet | null;
+  /** Building mode: bricks carried, and whether they're placing blocks (D-pad ▼ / B). */
+  bricks: number;
+  build: PlayerBuild;
 }
 
 type HitRef =
@@ -104,6 +108,8 @@ export interface SimOptions {
   friendlyFire?: boolean;
   /** Reserve ammo never runs out (practice range). */
   infiniteReserve?: boolean;
+  /** Building mode (BUILDING.md): the level's breakable blocks break into bricks players build with. Bricks theme only. */
+  building?: boolean;
   dummies?: DummySpec[];
   /** Level collision, navmesh and spawns. Without one, tests add their own colliders. */
   level?: LevelData;
@@ -161,6 +167,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   /** Power-up pickups (healing bombs): from `powerup_*` markers and beside each ammo crate. */
   readonly powerups: PowerUp[] = [];
   readonly healClouds: HealCloud[] = [];
+  /** Building mode: breakable blocks, brick piles and what players built (null when off). */
+  readonly building: Building | null = null;
   private nextCloud = 1;
   /** Events from the last step. */
   readonly events: SimEvent[] = [];
@@ -204,9 +212,10 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     this.grenades = new Grenades(this.world);
     this.level = opts.level ?? null;
     if (this.level) {
-      for (const b of this.level.boxes) {
-        this.world.createCollider(RAPIER.ColliderDesc.cuboid(b.half.x, b.half.y, b.half.z).setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.rot));
-      }
+      const colliders = this.level.boxes.map((b) =>
+        this.world.createCollider(RAPIER.ColliderDesc.cuboid(b.half.x, b.half.y, b.half.z).setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.rot)),
+      );
+      if (opts.building) this.building = new Building(this.world, this.level, colliders);
       for (const [id, b] of Object.entries(this.level.doors)) {
         const desc = RAPIER.ColliderDesc.cuboid(b.half.x, b.half.y, b.half.z).setTranslation(b.pos.x, b.pos.y, b.pos.z).setRotation(b.rot);
         this.doorColliders.set(id, this.world.createCollider(desc));
@@ -516,6 +525,8 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       team,
       seat: null,
       healBombs: HEAL_BOMB.start,
+      bricks: this.building ? BUILD.everyoneStarts : 0,
+      build: { on: false, shape: 0, turn: 0, spot: null },
       pet: null,
     };
     this.players.set(slot, p);
@@ -628,6 +639,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     this.stepVehicles(dt);
     this.stepPets(dt);
     this.stepPowerUps(dt);
+    this.stepBricks();
 
     this.refreshTargets();
     for (const e of this.enemies) e.step(dt, this);
@@ -731,6 +743,18 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     // X is "use" while something is in reach; tapping it doesn't also reload.
     if (p.interact || p.prompt) c = { ...c, actions: c.actions & ~Act.Reload };
     if (using) c = { ...c, moveX: 0, moveY: 0, actions: c.actions & ~(Act.Fire | Act.Ads | Act.Lethal | Act.Melee | Act.Swap) };
+    // Building: RT places, X changes the shape, Y turns it; the gun stays down.
+    const build = this.building && h.state === 'up' && !using ? p.build : null;
+    if (this.building && pressed(cmd, p.prevCmd, Act.Gadget)) {
+      p.build.on = h.state === 'up' && !p.build.on;
+      this.emit({ type: 'buildMode', slot: p.slot, on: p.build.on });
+    }
+    if (h.state !== 'up') p.build.on = false;
+    if (build?.on) {
+      if (pressed(cmd, p.prevCmd, Act.Reload)) build.shape = (build.shape + 1) % BUILD_SHAPES.length;
+      if (pressed(cmd, p.prevCmd, Act.Swap)) build.turn = (build.turn + 1) % 4;
+      c = { ...c, actions: c.actions & ~(Act.Fire | Act.Ads | Act.Reload | Act.Swap | Act.Lethal | Act.Tactical | Act.Melee) };
+    }
 
     const m = p.motor.state;
     const w = p.weapons;
@@ -778,10 +802,55 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
 
     w.step(c, p.prevCmd, dt, m, this);
     if (pressed(cmd, p.prevCmd, Act.Ping)) this.ping(p);
+    p.build.spot = null;
+    if (build?.on && this.building) {
+      const spot = this.building.findSpot(eyeOf(m), viewDir(m.yaw, m.pitch), m.yaw, build.shape, build.turn, this.levelBounds() ?? null, p.motor.body);
+      const cost = BUILD_SHAPES[build.shape]!.cost;
+      spot.ok &&= p.bricks >= cost;
+      build.spot = spot;
+      if (spot.ok && pressed(cmd, p.prevCmd, Act.Fire)) {
+        this.building.place(spot);
+        p.bricks -= cost;
+        this.emit({ type: 'built', slot: p.slot, pos: { ...spot.pos } });
+      }
+    }
     if (h.state === 'up' && p.healBombs > 0 && pressed(cmd, p.prevCmd, Act.Tactical)) {
       p.healBombs--;
       this.grenades.throw(p.slot, eyeOf(m), viewDir(m.yaw, m.pitch), 'heal');
       this.emit({ type: 'healThrow', slot: p.slot });
+    }
+  }
+
+  // ---------------------------------------------------------------- building
+
+  /** A block broke (shot, blown up, or left with nothing under it). */
+  private brokeBlock(b: BrickBlock): void {
+    this.emit({ type: 'blockBroken', pos: { ...b.box.pos }, half: { ...b.box.half }, built: b.built });
+  }
+
+  /** Bullets on a block (true if it was one). */
+  private shootBlock(collider: RAPIER.Collider, amount: number): boolean {
+    const b = this.building?.blockFor(collider);
+    if (!b || !this.building) return false;
+    for (const f of this.building.damage(b, amount)) this.brokeBlock(f);
+    return true;
+  }
+
+  /** Walk over a pile to pick its bricks up; piles drop when what they sat on breaks. */
+  private stepBricks(): void {
+    const bld = this.building;
+    if (!bld) return;
+    if (this.tick % 15 === 0) bld.settlePiles();
+    for (const pile of [...bld.piles]) {
+      for (const p of this.players.values()) {
+        if (p.health.state !== 'up' || p.seat || p.bricks >= BUILD.maxBricks) continue;
+        const s = p.motor.state.pos;
+        if (Math.hypot(s.x - pile.pos.x, s.z - pile.pos.z) > BUILD.pickupRange || Math.abs(s.y - pile.pos.y) > 1.5) continue;
+        const n = bld.take(pile, BUILD.maxBricks - p.bricks);
+        p.bricks += n;
+        if (n > 0) this.emit({ type: 'bricks', slot: p.slot, n, pos: { ...pile.pos } });
+        break;
+      }
     }
   }
 
@@ -1491,6 +1560,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
       enemy: e.id,
     });
     if (ref?.kind === 'hostage') this.damageHostage(ref.hostage, w.damage * this.difficulty.damageMult, -1);
+    if (hit && !ref) this.shootBlock(hit.collider, w.damage);
     if (ref?.kind !== 'player') return;
     const p = this.players.get(ref.slot);
     if (!p) return;
@@ -1629,6 +1699,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
         surface: !hit ? null : !ref ? 'world' : ref.kind === 'player' || ref.kind === 'hostage' ? 'player' : 'target',
       });
       if (!ref) {
+        if (hit && this.shootBlock(hit.collider, damageAt(dist, def) * (shooter?.ai ? this.aiDamage : 1))) return;
         // A shot landing on a revealed mine sets it off.
         for (const m of this.mines) {
           if (m.live && m.revealed && Math.hypot(m.pos.x - end.x, m.pos.y - end.y, m.pos.z - end.z) < MINE.shotRadius) this.detonateMine(m, slot);
@@ -1790,6 +1861,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
    */
   private explode(owner: number, pos: Vec3, radius: number = FRAG.radius, inner: number = FRAG.innerRadius, max: number = FRAG.maxDamage): void {
     this.emit({ type: 'explosion', pos: { ...pos }, radius });
+    if (this.building) for (const b of this.building.blast(pos, radius, inner, max)) this.brokeBlock(b);
     const from = { x: pos.x, y: pos.y + 0.15, z: pos.z };
     const blast = (to: Vec3) => {
       const dist = Math.hypot(to.x - pos.x, to.y - pos.y, to.z - pos.z);

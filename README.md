@@ -103,6 +103,13 @@ graph, sim tick, draw calls, internal resolution and live render settings.
   both teams to 4 each (with AI allies off, only an empty side gets bots, as many as the other side has players).
   Only your own team can revive you, and only teammates get name tags. Each base has a jeep, a tank, a mounted MG
   and a rocket launcher; two more MGs sit on the hill in the middle.
+- **Building mode (Bricks theme):** on levels that allow it (the Arena, the Battlefield and custom levels with
+  **Building mode** on), cover and structures break apart under fire and explosions, leaving a pile of bricks. Walk over a
+  pile to pick the bricks up (everyone starts with 8, carries up to 120; the HUD shows ▦). **D-pad ▼** (B on keyboard)
+  switches to building: a ghost shows where the block goes (green: OK, red: blocked or not enough bricks), **RT** places
+  it, **X** changes the shape (brick 4, wall 6, step 6 bricks), **Y** turns it. Press **D-pad ▼** again to get your gun
+  back. Built blocks can be shot down too, and anything resting on a block that breaks falls with it. The ground, the
+  outer walls, ammo crates and big slabs never break. Enemies still path as if the map hadn't changed.
 - **Level Creator:** pick **Level Creator** in the lobby's mode list and press Start. You build on a plate (Small,
   Medium or Large) from a palette of pieces: crates, low walls, walls, doorways, window walls, pillars, floor tiles,
   platforms, ramps and rocks, plus player starts, enemy spawns, ammo crates, healing bombs, the two Battle bases, jeeps,

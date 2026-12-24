@@ -133,6 +133,8 @@ export interface CustomLevel {
   size: LevelSize;
   /** Which lobby modes it shows up as. */
   modes: { arena: boolean; battle: boolean };
+  /** Building mode in the Bricks theme (BUILDING.md). Older saves don't have it: off. */
+  building?: boolean;
   items: PlacedItem[];
   /** Last edit, ms since epoch (newest first in lists). */
   updated: number;
@@ -294,6 +296,7 @@ export function toLevelSpec(level: CustomLevel): LevelSpec {
     ammoCrates,
     bounds: [-w / 2, -d / 2, w / 2, d / 2],
     drawDistance: level.size === 'large' ? 220 : undefined,
+    building: !!level.building,
   };
 }
 
@@ -322,6 +325,7 @@ export function parseLevel(raw: unknown): CustomLevel | null {
     name: (typeof o.name === 'string' && o.name.trim() ? o.name.trim() : 'Level').slice(0, 32),
     size,
     modes: { arena: o.modes?.arena !== false, battle: o.modes?.battle !== false },
+    building: o.building === true,
     items: items.slice(0, 2000),
     updated: num(o.updated) || Date.now(),
   };

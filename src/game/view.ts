@@ -4,6 +4,7 @@ import { Character, playerFinish, releaseSculpt, sculptCharacter, teamFinish } f
 import { VehicleModels } from '../render/vehicleModels';
 import { AddonModels } from '../render/addonModels';
 import type { LookValues } from '../content/looks';
+import { BUILD_SHAPES } from './building';
 import type { SeatDef } from '../content/vehicles';
 import type { Vehicle } from './vehicle';
 import { DUMMY } from './targets';
@@ -74,6 +75,10 @@ export class GameView {
   private readonly grenadeGeo = new THREE.SphereGeometry(0.07, 8, 6);
   private readonly grenadeMat = new THREE.MeshStandardMaterial({ color: THEMES.classic.grenade, roughness: 0.7 });
   private readonly healBombMat = new THREE.MeshStandardMaterial({ color: 0x47d46b, emissive: 0x0d5a22, roughness: 0.4 });
+  /** Building mode: where each player's next block would go (only they see it). */
+  private readonly buildGhosts = new Map<number, THREE.Mesh>();
+  private readonly ghostOk = new THREE.MeshBasicMaterial({ color: 0x6bff9a, transparent: true, opacity: 0.35, depthWrite: false });
+  private readonly ghostNo = new THREE.MeshBasicMaterial({ color: 0xff5a5a, transparent: true, opacity: 0.3, depthWrite: false });
   private readonly mineMeshes: THREE.Mesh[] = [];
   private readonly mineGeo = new THREE.CylinderGeometry(0.28, 0.32, 0.12, 12);
   private readonly mineMat = new THREE.MeshStandardMaterial({ color: 0x3a3a2c, emissive: 0xff2a1a, emissiveIntensity: 0.8, roughness: 0.6 });
@@ -153,6 +158,8 @@ export class GameView {
     this.hostageModels.reset();
     this.vehicleModels.reset();
     this.addonModels.reset();
+    this.level.bricks?.reset();
+    for (const g of this.buildGhosts.values()) g.visible = false;
     this.bars.clear();
     for (const g of this.dummyMeshes) this.scene.remove(g);
     this.dummyMeshes.length = 0;
@@ -359,6 +366,8 @@ export class GameView {
     this.enemyModels.sync(sim.enemies, alpha, dt);
     this.hostageModels.sync(sim.hostages, alpha);
     this.vehicleModels.sync(sim.vehicles, alpha, dt);
+    this.level.bricks?.sync(sim.building);
+    this.syncBuildGhosts(sim);
     const pets = [];
     for (const p of sim.players.values()) if (p.pet) pets.push(p.pet);
     this.addonModels.sync(pets, sim.healClouds, sim.powerups, alpha, dt, (slot) => this.views.get(slot)?.finish ?? 0x50892e);
@@ -680,6 +689,28 @@ export class GameView {
       g.position.set(d.prev.x + (d.pos.x - d.prev.x) * alpha, d.prev.y + (d.pos.y - d.prev.y) * alpha + Math.sin(this.blink * 3) * 0.08, d.prev.z + (d.pos.z - d.prev.z) * alpha);
       g.rotation.y = d.yaw;
       void dt;
+    }
+  }
+
+  private syncBuildGhosts(sim: Sim): void {
+    for (const [slot, g] of this.buildGhosts) if (!sim.players.get(slot)?.build.spot) g.visible = false;
+    for (const p of sim.players.values()) {
+      const spot = p.build.spot;
+      if (!spot || !this.views.get(p.slot)?.local) continue;
+      let g = this.buildGhosts.get(p.slot);
+      if (!g) {
+        g = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), this.ghostOk);
+        g.layers.set(barLayer(p.slot));
+        g.renderOrder = 3;
+        this.scene.add(g);
+        this.buildGhosts.set(p.slot, g);
+      }
+      const s = BUILD_SHAPES[spot.shape]!.size;
+      g.visible = true;
+      g.material = spot.ok ? this.ghostOk : this.ghostNo;
+      g.scale.set(s.x, s.y, s.z);
+      g.position.set(spot.pos.x, spot.pos.y, spot.pos.z);
+      g.rotation.set(0, spot.yaw, 0);
     }
   }
 

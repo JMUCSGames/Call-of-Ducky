@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { THEMES, type ThemeDef, type ThemePalette } from '../content/themes';
 import { TEXTURE_METERS, makeTexture, worldUVs } from '../render/textures';
 import type { LevelBox, LevelData, LevelMarker, LevelVolume } from './level';
+import { BRICK_COLORS, BrickWorks, type BreakableBlock } from '../render/brickWorks';
 
 export type V3 = [number, number, number];
 
@@ -43,6 +44,8 @@ export interface LevelSpec {
   sky?: number;
   /** Long sight lines: draw at least this far, meters (overrides the split-screen preset). */
   drawDistance?: number;
+  /** Building mode (Bricks theme): cover and structures break into bricks players can build with. */
+  building?: boolean;
 }
 
 const DEG = Math.PI / 180;
@@ -57,6 +60,30 @@ const crateY = (p: V3) => Math.max(CRATE_SIZE[1] / 2, p[1]);
 
 function allBlocks(spec: LevelSpec): BlockSpec[] {
   return [...spec.blocks, ...(spec.ammoCrates ?? []).map((p): BlockSpec => ({ p: [p[0], crateY(p), p[2]], s: CRATE_SIZE, c: 'ammo' }))];
+}
+
+/** Colors that never break: the ground, ammo crates, water, doors. */
+const SOLID: ReadonlySet<string> = new Set(['floor', 'ammo', 'water', 'door']);
+
+/**
+ * Which blocks break in building mode (indexes into the level's boxes): cover
+ * and structures, but not the ground, the outer walls, ammo crates or huge
+ * slabs (roofs and plateaus stay, so nobody falls through the world).
+ */
+export function breakableIndices(spec: LevelSpec): number[] {
+  if (!spec.building) return [];
+  const [minX, minZ, maxX, maxZ] = spec.bounds;
+  const out: number[] = [];
+  allBlocks(spec).forEach((b, i) => {
+    if (SOLID.has(b.c)) return;
+    const [w, h, d] = b.s;
+    if (w * d > 80 || h > 5) return;
+    // Touching the edge of the map: an outer wall.
+    const r = Math.max(w, d) / 2;
+    if (b.p[0] - r <= minX + 0.6 || b.p[0] + r >= maxX - 0.6 || b.p[2] - r <= minZ + 0.6 || b.p[2] + r >= maxZ - 0.6) return;
+    out.push(i);
+  });
+  return out;
 }
 
 function box(p: V3, s: V3, r: V3 = [0, 0, 0]): LevelBox {
@@ -131,6 +158,7 @@ export function buildLevelData(spec: LevelSpec): LevelData {
     markers,
     volumes,
     doors,
+    breakables: breakableIndices(spec).map((i) => ({ box: i, color: allBlocks(spec)[i]!.c })),
   };
   dataCache.set(spec, data);
   return data;
@@ -144,6 +172,8 @@ export interface LevelVisuals {
   doors: Map<string, THREE.Mesh>;
   /** Minimum draw distance for this level, if it has long sight lines. */
   drawDistance?: number;
+  /** Building mode in the Bricks theme: the breakable blocks, drawn so they can disappear. */
+  bricks: BrickWorks | null;
 }
 
 /**
@@ -166,8 +196,18 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
   const m = new THREE.Matrix4();
   const one = new THREE.Vector3(1, 1, 1);
   let bricks = 0;
+  // Building mode (Bricks theme): breakable blocks are drawn on their own so they can break.
+  const breakable = theme.figure === 'brick' ? new Set(breakableIndices(spec)) : new Set<number>();
+  const loose: BreakableBlock[] = [];
+  let index = -1;
   for (const blk of allBlocks(spec)) {
+    index++;
     const { pos, q } = transform(blk.p, blk.r);
+    if (breakable.has(index)) {
+      const color = blk.c === 'crate' ? BRICK_COLORS[bricks++ % BRICK_COLORS.length]! : pal[blk.c];
+      loose.push({ index, pos, size: new THREE.Vector3(...blk.s), rot: q, color });
+      continue;
+    }
     m.compose(pos, q, one);
     if (theme.bathroomProps && blk.c === 'crate') {
       for (const [key, g] of bathroomProp(blk.s)) add(key, g.applyMatrix4(m));
@@ -289,7 +329,9 @@ export function buildLevelVisuals(scene: THREE.Scene, spec: LevelSpec, theme: Th
   const sun = addSkyAndSun(scene, root, spec.bounds, theme.sky ?? spec.sky, theme.id);
   root.userData.textures = [...textures.values()];
   scene.add(root);
-  return { root, sun, doors, drawDistance: spec.drawDistance, bounds: new THREE.Box3(new THREE.Vector3(minX, 0, minZ), new THREE.Vector3(maxX, 4, maxZ)) };
+  const brickWorks = loose.length ? new BrickWorks(loose, theme.roughness) : null;
+  if (brickWorks) root.add(brickWorks.root);
+  return { root, sun, doors, bricks: brickWorks, drawDistance: spec.drawDistance, bounds: new THREE.Box3(new THREE.Vector3(minX, 0, minZ), new THREE.Vector3(maxX, 4, maxZ)) };
 }
 
 /**
@@ -353,6 +395,7 @@ export function addSkyAndSun(scene: THREE.Scene, root: THREE.Object3D, bounds: [
 /** Remove a level's visuals from the scene and free its GPU resources. */
 export function disposeLevelVisuals(scene: THREE.Scene, v: LevelVisuals): void {
   scene.remove(v.root);
+  v.bricks?.dispose();
   v.root.traverse((o) => {
     if (o instanceof THREE.Mesh) {
       o.geometry.dispose();

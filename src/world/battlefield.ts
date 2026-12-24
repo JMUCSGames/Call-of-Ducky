@@ -134,6 +134,7 @@ function field(b: BlockSpec[]): void {
 export const BATTLEFIELD: LevelSpec = {
   name: 'Battlefield',
   blocks: blocks(),
+  building: true,
   markers: {
     // Team starts (both teams drop in by parachute around these).
     team_a: { p: [-68, 0, 0], yaw: -90 },

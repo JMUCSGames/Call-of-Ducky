@@ -168,6 +168,16 @@ export class Effects {
           this.addDust(e.end, e.hitNormal, shots.dust);
         }
       }
+    } else if (e.type === 'blockBroken') {
+      // Bricks burst out, and marks that were on the block go with it.
+      this.clearMarksIn(e.pos, e.half);
+      const up = { x: 0, y: 1, z: 0 };
+      const colors: [number, number, number][] = [[0.84, 0.15, 0.24], [0.12, 0.39, 0.78], [0.96, 0.77, 0.09], [0.18, 0.62, 0.28], [0.95, 0.94, 0.9]];
+      const n = Math.min(16, 4 + Math.round(e.half.x * e.half.y * e.half.z * 8));
+      for (let i = 0; i < n; i++) {
+        const p = { x: e.pos.x + (Math.random() - 0.5) * 2 * e.half.x, y: e.pos.y + (Math.random() - 0.5) * 2 * e.half.y, z: e.pos.z + (Math.random() - 0.5) * 2 * e.half.z };
+        this.addDust(p, up, colors[i % colors.length]!);
+      }
     } else if (e.type === 'explosion') {
       const b = this.blasts.reduce((a, c) => (c.t > a.t ? c : a));
       b.t = 0;
@@ -317,6 +327,22 @@ export class Effects {
   private readonly z = new THREE.Vector3(0, 0, 1);
   private readonly s = new THREE.Vector3();
   private readonly at = new THREE.Vector3();
+
+  /** Hide marks on a block that just broke (anything inside its bounds, a little padded). */
+  private clearMarksIn(center: Vec3, half: Vec3): void {
+    const r = Math.hypot(half.x, half.z) + 0.1;
+    const hy = half.y + 0.1;
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    let changed = false;
+    for (let i = 0; i < this.marks.count; i++) {
+      this.marks.getMatrixAt(i, this.m);
+      this.at.setFromMatrixPosition(this.m);
+      if (Math.abs(this.at.y - center.y) > hy || Math.hypot(this.at.x - center.x, this.at.z - center.z) > r) continue;
+      this.marks.setMatrixAt(i, zero);
+      changed = true;
+    }
+    if (changed) this.marks.instanceMatrix.needsUpdate = true;
+  }
 
   private addMark(p: Vec3, normal: Vec3, color: number, scale: number): void {
     this.n.set(normal.x, normal.y, normal.z);

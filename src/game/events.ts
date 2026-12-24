@@ -48,5 +48,9 @@ export type SimEvent =
   | { type: 'vehicle'; slot: number; vehicle: number; on: boolean }
   | { type: 'vehicleDestroyed'; id: number; pos: Vec3 }
   | { type: 'healThrow'; slot: number }
+  | { type: 'buildMode'; slot: number; on: boolean }
+  | { type: 'built'; slot: number; pos: Vec3 }
+  | { type: 'blockBroken'; pos: Vec3; half: Vec3; built: boolean }
+  | { type: 'bricks'; slot: number; n: number; pos: Vec3 }
   | { type: 'healCloud'; pos: Vec3; radius: number }
   | { type: 'powerup'; slot: number; kind: 'healBomb'; pos: Vec3 };

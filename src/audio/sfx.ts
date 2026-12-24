@@ -258,6 +258,19 @@ export class Sfx {
     [784, 988, 1175, 1568].forEach((f, i) => this.tone({ pan, gain: 0.07 * gain, freq: f, decay: 0.3, delay: 0.05 + i * 0.06 }));
   }
 
+  /** A block breaking apart: a clatter of plastic bricks. */
+  clatter(pan: number, gain = 1): void {
+    if (!this.admit('mid', 0.08)) return;
+    for (let i = 0; i < 7; i++) this.burst({ pan, gain: (0.22 - i * 0.02) * gain, freq: 1800 + ((i * 739) % 1600), q: 6, decay: 0.03, delay: i * 0.045 + (i % 2) * 0.02 });
+    this.thump({ pan, gain: 0.25 * gain, from: 200, to: 90, decay: 0.08 });
+  }
+
+  /** A brick snapping into place. */
+  snap(pan: number): void {
+    this.burst({ pan, gain: 0.3, freq: 2400, q: 5, decay: 0.025 });
+    this.tone({ pan, gain: 0.08, freq: 520, decay: 0.06, delay: 0.02 });
+  }
+
   /** Picked up a power-up. */
   pickup(pan: number): void {
     this.tone({ pan, gain: 0.13, freq: 880, decay: 0.08 });

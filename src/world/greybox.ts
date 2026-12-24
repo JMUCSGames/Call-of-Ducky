@@ -82,6 +82,7 @@ function blocks(): Block[] {
 export const GREYBOX: LevelSpec = {
   name: 'Greybox Yard',
   blocks: blocks(),
+  building: true,
   markers: {
     spawn_1: { p: [-3, 0, 24] },
     spawn_2: { p: [3, 0, 24] },

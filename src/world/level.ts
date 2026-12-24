@@ -40,4 +40,10 @@ export interface LevelData {
   volumes: Record<string, LevelVolume>;
   /** Closed until a script opens them; not part of the navmesh. */
   doors: Record<string, LevelBox>;
+  /**
+   * Building mode (BUILDING.md): boxes that can be shot apart into brick piles,
+   * by index into `boxes`. Empty unless the level turns building on; the sim
+   * only uses them in the Bricks theme.
+   */
+  breakables: { box: number; color: string }[];
 }

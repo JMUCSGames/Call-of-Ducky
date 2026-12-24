@@ -82,6 +82,7 @@ export function levelFromScene(root: THREE.Object3D, name = root.name || 'Level'
     markers: {},
     volumes: {},
     doors: {},
+    breakables: [],
   };
   const spawns = new Map<number, LevelMarker>();
   const hide: THREE.Object3D[] = [];
@@ -152,5 +153,5 @@ export function buildGltfVisuals(scene: THREE.Scene, level: GltfLevel): LevelVis
   const bounds = new THREE.Box3().setFromObject(level.root);
   const sun = addSkyAndSun(scene, root, [bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z], level.sky);
   scene.add(root);
-  return { root, sun, doors, bounds };
+  return { root, sun, doors, bounds, bricks: null };
 }

@@ -45,6 +45,7 @@ import { LOOK_FIELDS, loadLook, lookValues, saveLook, type Look, type LookValues
 import { CharacterPreview } from './render/characterPreview';
 import { playerFinish } from './render/character';
 import { PET_REVIVER_BASE, PET_SPECS } from './game/pet';
+import { BUILD_SHAPES } from './game/building';
 
 type State = 'lobby' | 'playing' | 'paused' | 'results' | 'editor';
 
@@ -333,15 +334,26 @@ export class App {
     this.rolePrefs.set(slot, next);
   }
 
+  /** Building mode is on here (Bricks theme, a level that allows it). */
+  private get buildingOn(): boolean {
+    return this.theme.id === 'bricks' && !!this.mode.level.building;
+  }
+
+  private buildingNote(): string {
+    if (this.mode.kind === 'editor' || !this.mode.level.building) return '';
+    return this.theme.id === 'bricks' ? ' Building mode: shoot cover apart, grab the bricks, build with D-pad ▼ (B).' : ' (Bricks theme adds building mode here.)';
+  }
+
   private createSim(): Sim {
     const m = this.mode;
+    const building = this.buildingOn;
     // Seed per run: the sim is deterministic, but each attempt should play out differently.
     const seed = (Math.random() * 0x7fffffff) | 0;
     const level = this.levelData;
     const difficulty = this.difficulty.id;
-    if (m.kind === 'range') return Sim.withRange({ level, seed });
-    if (m.kind === 'arena') return new Sim({ level, mode: 'arena', difficulty, seed });
-    if (m.kind === 'battle') return new Sim({ level, mode: 'battle', difficulty, seed });
+    if (m.kind === 'range') return Sim.withRange({ level, seed, building });
+    if (m.kind === 'arena') return new Sim({ level, mode: 'arena', difficulty, seed, building });
+    if (m.kind === 'battle') return new Sim({ level, mode: 'battle', difficulty, seed, building });
     return new Sim({ level, mode: 'mission', difficulty, seed, mission: { def: m.mission!, roles: this.lobbyRoles(), startAt: this.startAt } });
   }
 
@@ -542,7 +554,7 @@ export class App {
         this.sfx.running,
         {
           name: this.mode.name,
-          detail: soften(this.theme, this.mode.kind === 'range' || this.mode.kind === 'editor' ? this.mode.detail : `${this.mode.detail} ${DIFFICULTY_DETAIL[this.difficulty.id]}`),
+          detail: soften(this.theme, (this.mode.kind === 'range' || this.mode.kind === 'editor' ? this.mode.detail : `${this.mode.detail} ${DIFFICULTY_DETAIL[this.difficulty.id]}`) + this.buildingNote()),
           prev: pad ? glyph(pad.profile.kind, Btn.LB) : 'Q',
           next: pad ? glyph(pad.profile.kind, Btn.RB) : 'E',
           stars: this.mode.mission ? this.progress.starText(this.mode.id) : '',
@@ -906,6 +918,7 @@ export class App {
       row('Vehicle / gun: in · out · seat', 'X · X · Y', 'F · F · E'),
       row(`Throw ${g}`, 'RB', 'G'),
       row('Healing bomb', 'LB', 'H'),
+      row('Build (Bricks theme)', 'D-pad ▼', 'B'),
       row('Ping', 'D-pad ▲', 'Q'),
       row('Jump · crouch', 'A · B', 'Space · C'),
       row('Sprint · melee', 'L3 · R3', 'Shift · V'),
@@ -1317,6 +1330,15 @@ export class App {
         },
         hint: 'Shows up in the lobby’s mode list once it’s ready.',
       },
+      {
+        label: 'Building mode',
+        value: () => onOff(!!l.building),
+        change: () => {
+          l.building = !l.building;
+          changed();
+        },
+        hint: 'In the Bricks theme, players shoot your walls and cover apart and build with the bricks. (The floor and outer walls never break.)',
+      },
       { section: 'Levels', label: 'New level', activate: () => this.openEditor(null), hint: 'This one is already saved.' },
       { label: 'Open another level…', activate: () => this.pushMenu(this.levelListMenu(), null) },
       {
@@ -1481,13 +1503,14 @@ export class App {
         drone: p.drone ? `<div class="info">DRONE · ${Math.round(Math.hypot(p.drone.pos.x - p.drone.relay.x, p.drone.pos.z - p.drone.relay.z))}/${DRONE.range} m · STRIKES ${this.sim.strikeCharges}</div>` : null,
         hack: this.hackFor(p, s.source),
         rangefinder: this.rangefinderFor(p, w.def.id === 'rangefinder' && w.ads > 0.85),
-        weapon: this.vehicleReadout(p, s.index) ?? {
+        weapon: this.vehicleReadout(p, s.index) ?? this.buildReadout(p) ?? {
           name: weaponName(this.theme, w.def.id as WeaponId, w.def.name),
           mag: w.mag.mag,
           magSize: w.def.magSize,
           reserve: w.mag.reserve,
           grenades: w.grenades,
           healBombs: p.healBombs,
+          bricks: this.sim.building ? p.bricks : undefined,
           reload: w.reloadLeft > 0 ? 1 - w.reloadLeft / w.reloadTotal : -1,
           spreadPx: this.view.spreadToPixels(s.index, w.spread(moving)),
           infinite: w.infiniteReserve,
@@ -1601,6 +1624,28 @@ export class App {
       grenades: p.weapons.grenades,
       reload,
       spreadPx: seat.gun ? this.view.spreadToPixels(slot, w.hipSpread + (w.adsSpread - w.hipSpread) * p.seat.zoom) : 0,
+      infinite: true,
+      inventory: [],
+      ads: 0,
+      scoped: false,
+      milPx: 0,
+      tool: false,
+    };
+  }
+
+  /** Building mode: what you're about to build and how many bricks you have. */
+  private buildReadout(p: SimPlayer): HudPlayer['weapon'] | null {
+    if (!p.build.on) return null;
+    const shape = BUILD_SHAPES[p.build.shape]!;
+    return {
+      name: `BUILD · ${shape.name.toUpperCase()} (${shape.cost} bricks)`,
+      countText: `${p.bricks} bricks`,
+      mag: 1,
+      magSize: 1,
+      reserve: 0,
+      grenades: p.weapons.grenades,
+      reload: -1,
+      spreadPx: 0,
       infinite: true,
       inventory: [],
       ads: 0,
@@ -1847,6 +1892,22 @@ export class App {
       case 'powerup':
         if (!this.sim.players.get(e.slot)?.ai) this.sfx.pickup(this.panFor(e.slot));
         break;
+      case 'bricks':
+        if (!this.sim.players.get(e.slot)?.ai) this.sfx.pickup(this.panFor(e.slot));
+        break;
+      case 'built':
+        this.sfx.snap(this.panFor(e.slot));
+        break;
+      case 'buildMode':
+        this.sfx.menuChange(e.on ? 1 : -1);
+        break;
+      case 'blockBroken': {
+        const near = this.nearestPlayer(e.pos);
+        const s = this.sim.players.get(near.slot)?.motor.state.pos;
+        const d = s ? Math.hypot(s.x - e.pos.x, s.z - e.pos.z) : 0;
+        this.sfx.clatter(this.panFor(near.slot), Math.max(0.2, 1 - d / 40));
+        break;
+      }
       case 'explosion': {
         let nearest = Infinity;
         for (const p of this.sim.players.values()) {
