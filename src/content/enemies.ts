@@ -69,10 +69,12 @@ export interface DifficultyDef {
   /** Seconds a downed player lasts (shortened slightly per extra player). */
   bleedOut: number;
   friendlyFire: boolean;
+  /** Players' recoil is a brief kick that always settles back, even while firing: no lasting climb. */
+  steadyAim: boolean;
 }
 
 export const DIFFICULTIES: Record<DifficultyId, DifficultyDef> = {
-  recruit: { id: 'recruit', name: 'Recruit', spreadMult: 1.5, damageMult: 0.6, reaction: 1.0, countMult: 0.8, shooters: 1, grenadeCooldown: 16, bleedOut: 35, friendlyFire: false },
-  veteran: { id: 'veteran', name: 'Veteran', spreadMult: 1.05, damageMult: 0.85, reaction: 0.65, countMult: 1, shooters: 2, grenadeCooldown: 10, bleedOut: 25, friendlyFire: false },
-  hardmode: { id: 'hardmode', name: 'Hardmode', spreadMult: 0.8, damageMult: 1.1, reaction: 0.45, countMult: 1.2, shooters: 3, grenadeCooldown: 7, bleedOut: 15, friendlyFire: true },
+  recruit: { id: 'recruit', name: 'Recruit', spreadMult: 1.5, damageMult: 0.6, reaction: 1.0, countMult: 0.8, shooters: 1, grenadeCooldown: 16, bleedOut: 35, friendlyFire: false, steadyAim: true },
+  veteran: { id: 'veteran', name: 'Veteran', spreadMult: 1.05, damageMult: 0.85, reaction: 0.65, countMult: 1, shooters: 2, grenadeCooldown: 10, bleedOut: 25, friendlyFire: false, steadyAim: false },
+  hardmode: { id: 'hardmode', name: 'Hardmode', spreadMult: 0.8, damageMult: 1.1, reaction: 0.45, countMult: 1.2, shooters: 3, grenadeCooldown: 7, bleedOut: 15, friendlyFire: true, steadyAim: false },
 };

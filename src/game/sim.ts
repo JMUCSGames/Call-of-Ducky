@@ -332,6 +332,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
   setLoadout(p: SimPlayer, loadout: Loadout): void {
     const w = new WeaponUser(p.slot, loadout);
     w.infiniteReserve = this.infiniteReserve;
+    w.steadyAim = p.weapons.steadyAim;
     w.grenades = p.weapons.grenades;
     p.weapons = w;
     p.snap = null;
@@ -504,6 +505,7 @@ export class Sim implements WeaponWorld, AiContext, ArenaHost {
     const weapons = new WeaponUser(slot, loadout ?? (ai ? undefined : this.roleLoadout(slot)) ?? DEFAULT_LOADOUTS[slot % DEFAULT_LOADOUTS.length]!);
     // Allies never need to find the ammo crate.
     weapons.infiniteReserve = this.infiniteReserve || ai;
+    weapons.steadyAim = this.difficulty.steadyAim && !ai;
     const p: SimPlayer = {
       slot,
       motor,

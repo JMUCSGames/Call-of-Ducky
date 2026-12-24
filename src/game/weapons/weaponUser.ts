@@ -60,6 +60,8 @@ export class WeaponUser {
   shots = 0;
   /** Practice range: reloads never use up reserve ammo. */
   infiniteReserve = false;
+  /** Recruit: the whole recoil kick settles back, starting right after each shot. */
+  steadyAim = false;
   /** Read by the motor next tick. */
   blocksSprint = false;
   moveMult = 1;
@@ -160,11 +162,14 @@ export class WeaponUser {
       }
     }
 
-    // Recoil recovery and bloom decay once you stop shooting.
-    if (this.sinceShot > 60 / d.rpm + 0.05) {
+    // Recoil recovery and bloom decay once you stop shooting (steady aim recovers all the time).
+    const stopped = this.sinceShot > 60 / d.rpm + 0.05;
+    if (stopped || this.steadyAim) {
       const k = Math.exp(-10 * dt);
       this.recoilPitch *= k;
       this.recoilYaw *= k;
+    }
+    if (stopped) {
       this.bloom = Math.max(0, this.bloom - d.maxBloom * 3 * dt);
     }
 
@@ -223,13 +228,15 @@ export class WeaponUser {
 
     // Recoil: ADS steadies it. The recoverable part rides on top of the view and
     // settles back; the rest moves your aim for real (you pull down to compensate).
+    // With steady aim all of it is recoverable.
+    const recovery = this.steadyAim ? 1 : d.recoil.recovery;
     const steady = 1 - 0.35 * this.ads;
     const kick = d.recoil.pitch * DEG * steady;
     const side = (world.rng.next() * 2 - 1) * d.recoil.yaw * DEG * steady;
-    this.recoilPitch += kick * d.recoil.recovery;
-    this.recoilYaw += side * d.recoil.recovery;
-    m.pitch += kick * (1 - d.recoil.recovery);
-    m.yaw += side * (1 - d.recoil.recovery);
+    this.recoilPitch += kick * recovery;
+    this.recoilYaw += side * recovery;
+    m.pitch += kick * (1 - recovery);
+    m.yaw += side * (1 - recovery);
   }
 }
 
